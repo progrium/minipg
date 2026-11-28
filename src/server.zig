@@ -17,6 +17,7 @@ const control = @import("control.zig");
 const host = @import("host.zig");
 const logwin = @import("logwin.zig");
 const pgconf = @import("pgconf.zig");
+const builtin = @import("builtin");
 const pgwire = @import("pgwire.zig");
 const roots = @import("roots.zig");
 const vm = @import("vm.zig");
@@ -360,6 +361,13 @@ fn machineEnv(ctx: Ctx, p: Pgdb, root: roots.Root, port: u16, initializing: bool
     // The unix socket is only reachable inside the machine.
     if (std.mem.indexOf(u8, initdb_args, "--auth") == null)
         initdb_args = try std.fmt.allocPrint(arena, "--auth-host=scram-sha-256 --auth-local=trust {s}", .{initdb_args});
+    // Windows commits a machine's whole memory up front, so Postgres's
+    // default of 100 connections would hold 5 GB per server even idle,
+    // and a few servers exhaust the commit limit. There new clusters get
+    // pgconf.windows_connections instead, a 2 GB machine; raise it in
+    // postgresql.conf for more. initdb takes -c from Postgres 16.
+    if (builtin.os.tag == .windows and root.meta.major >= 16 and std.mem.indexOf(u8, initdb_args, "max_connections") == null)
+        initdb_args = try std.fmt.allocPrint(arena, "-c max_connections={d} {s}", .{ pgconf.windows_connections, initdb_args });
     try extra.appendSlice(arena, &.{
         .{ .name = "POSTGRES_USER", .value = p.config.user },
         .{ .name = "POSTGRES_PASSWORD", .value = p.config.password },

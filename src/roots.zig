@@ -72,7 +72,7 @@ pub fn embedded(gpa: std.mem.Allocator, arena: std.mem.Allocator, io: std.Io, ro
     // The Linux build runs inside the root it describes.
     if (native) return .{ .dir = "/", .meta = meta };
     const name = try dirName(arena, meta.digest);
-    try std.Io.Dir.cwd().createDirPath(io, roots_dir);
+    try paths.makeDirPath(io, roots_dir);
     var cache = try std.Io.Dir.cwd().openDir(io, roots_dir, .{});
     defer cache.close(io);
     const path = try std.fs.path.join(arena, &.{ roots_dir, name });

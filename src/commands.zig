@@ -156,13 +156,28 @@ pub fn status(ctx: Ctx, args: cli.Args) !u8 {
     var out = ctx.stdout(&buf);
     const w = &out.interface;
     defer w.flush() catch {};
-    const r = try client.find(ctx, p) orelse {
-        try w.print("{s}: stopped\n", .{path});
-        try w.print("  postgres  {d} ({s})\n", .{ p.config.pg_major, if (p.config.pg_last_opened.len > 0) p.config.pg_last_opened else "never started" });
-        try w.print("  port      {d} (preferred)\n", .{p.config.port});
-        return exit_stopped;
+    // A server that dies (kill -9, say) between being found and being
+    // asked leaves its socket refusing or closing on us, and its pid can
+    // outlive it by a moment: find it again, and once its pid is gone or
+    // the lock is free, it's stopped.
+    var tries: u32 = 0;
+    const st = while (true) : (tries += 1) {
+        const r = try client.find(ctx, p) orelse {
+            try w.print("{s}: stopped\n", .{path});
+            try w.print("  postgres  {d} ({s})\n", .{ p.config.pg_major, if (p.config.pg_last_opened.len > 0) p.config.pg_last_opened else "never started" });
+            try w.print("  port      {d} (preferred)\n", .{p.config.port});
+            return exit_stopped;
+        };
+        break client.status(ctx, r) catch |err| switch (err) {
+            // The server answered: its answer stands.
+            error.ProtocolMismatch, error.Refused => return ctx.fail("asking the server: {t}", .{err}),
+            else => {
+                if (tries >= 50) return ctx.fail("asking the server: {t}", .{err});
+                try ctx.io.sleep(.fromMilliseconds(100), .awake);
+                continue;
+            },
+        };
     };
-    const st = client.status(ctx, r) catch |err| return ctx.fail("asking the server: {t}", .{err});
     const now = std.Io.Clock.real.now(ctx.io).toSeconds();
     try w.print("{s}: {s}\n", .{ path, if (std.mem.eql(u8, st.state, "ready")) "running" else st.state });
     try w.print("  postgres  {s}\n", .{st.pg_version});
