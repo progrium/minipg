@@ -165,9 +165,25 @@ pub fn key(arena: std.mem.Allocator, dir: []const u8) ![]const u8 {
     return std.fmt.allocPrint(arena, "{x:0>16}", .{h.final()});
 }
 
+/// Creates the directory `path` and its parents, like createDirPath, but
+/// takes a `path` that is already a symlink (or on Windows a junction) to
+/// a directory. std's createDirPath checks what an existing path is
+/// without following a final link, so it calls one error.NotDir: the e2e
+/// tests link the root cache in like that on macOS and Windows.
+pub fn makeDirPath(io: std.Io, path: []const u8) !void {
+    const cwd = std.Io.Dir.cwd();
+    cwd.createDirPath(io, path) catch |err| switch (err) {
+        error.NotDir => {
+            var d = cwd.openDir(io, path, .{}) catch return err;
+            d.close(io);
+        },
+        else => return err,
+    };
+}
+
 /// Creates `path` and its parents, and makes `path` itself mode 0700.
 pub fn makePrivateDir(io: std.Io, arena: std.mem.Allocator, path: []const u8) !void {
-    try std.Io.Dir.cwd().createDirPath(io, path);
+    try makeDirPath(io, path);
     try chmod(arena, path, 0o700);
 }
 
@@ -188,6 +204,28 @@ pub fn writeAtomic(io: std.Io, arena: std.mem.Allocator, path: []const u8, data:
         cwd.deleteFile(io, tmp) catch {};
         return err;
     };
+}
+
+test makeDirPath {
+    if (sys.is_windows) return;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var arena: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const io = std.testing.io;
+    const base = try tmp.dir.realPathFileAlloc(io, ".", a);
+    const target = try std.fs.path.join(a, &.{ base, "target" });
+    const link = try std.fs.path.join(a, &.{ base, "link" });
+    try makeDirPath(io, target);
+    try tmp.dir.symLink(io, target, "link", .{ .is_directory = true });
+    // A link to a directory is a directory, there and below it.
+    try makeDirPath(io, link);
+    try makeDirPath(io, try std.fs.path.join(a, &.{ link, "sub" }));
+    try tmp.dir.access(io, "target/sub", .{});
+    // A file is still not one.
+    try tmp.dir.writeFile(io, .{ .sub_path = "file", .data = "" });
+    try std.testing.expectError(error.NotDir, makeDirPath(io, try std.fs.path.join(a, &.{ base, "file" })));
 }
 
 test socketPath {

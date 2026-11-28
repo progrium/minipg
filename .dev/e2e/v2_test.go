@@ -7,6 +7,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -43,7 +44,12 @@ func TestEnvAndRun(t *testing.T) {
 	e := newEnv(t)
 	e.must("init", "app.pgdb")
 	out := e.must("env", "app.pgdb")
-	if !strings.Contains(out, "export DATABASE_URL='postgres://") || !strings.Contains(out, "export PGDATABASE='app'") {
+	// sh's syntax, or PowerShell's on Windows (minipg env | Invoke-Expression).
+	assign := func(name, quoted string) string { return "export " + name + "=" + quoted }
+	if runtime.GOOS == "windows" {
+		assign = func(name, quoted string) string { return "$env:" + name + " = " + quoted }
+	}
+	if !strings.Contains(out, assign("DATABASE_URL", "'postgres://")) || !strings.Contains(out, assign("PGDATABASE", "'app'")) {
 		t.Errorf("env: %q", out)
 	}
 	url := e.url("app.pgdb")
@@ -248,4 +254,34 @@ func connectErr(url string) (*pgx.Conn, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	return pgx.Connect(ctx, url)
+}
+
+// TestLinkedRootCache runs with the root cache directory a symlink (a
+// junction on Windows) to another directory, as macOS and Windows tests
+// always do (shareRoots). std's createDirPath called that NotDir.
+func TestLinkedRootCache(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("every test links the root cache in here (shareRoots)")
+	}
+	e := newEnv(t)
+	shared := os.Getenv("MINIPG_E2E_CACHE")
+	if shared == "" {
+		shared = filepath.Join(os.TempDir(), "minipg-e2e-cache")
+	}
+	cache := e.path("linked-cache")
+	if err := os.MkdirAll(filepath.Join(cache, "minipg"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(shared, "minipg", "roots")
+	if err := os.MkdirAll(target, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := linkDir(target, filepath.Join(cache, "minipg", "roots")); err != nil {
+		t.Fatal(err)
+	}
+	e.vars = append(e.vars, "XDG_CACHE_HOME="+cache)
+	e.must("init", "app.pgdb")
+	if got := e.query("app.pgdb", "select 1"); got != "1" {
+		t.Errorf("query: %q", got)
+	}
 }
