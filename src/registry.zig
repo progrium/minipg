@@ -10,6 +10,7 @@ const std = @import("std");
 const Io = std.Io;
 const Ctx = @import("ctx.zig").Ctx;
 const roots = @import("roots.zig");
+const paths = @import("paths.zig");
 const layer = @import("layer.zig");
 const https = @import("https.zig");
 
@@ -202,7 +203,7 @@ pub fn pull(ctx: Ctx, major: u32) !roots.Root {
         digest = try std.fmt.allocPrint(arena, "sha256:{x}", .{&h});
     }
     const name = try roots.dirName(arena, digest);
-    try std.Io.Dir.cwd().createDirPath(io, ctx.dirs.roots);
+    try paths.makeDirPath(io, ctx.dirs.roots);
     var cache = try std.Io.Dir.cwd().openDir(io, ctx.dirs.roots, .{});
     defer cache.close(io);
     if (roots.cached(ctx, name)) |r| return r;

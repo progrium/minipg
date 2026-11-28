@@ -31,6 +31,10 @@ pub const granule: u64 = 256 * mib;
 pub const min_memory: u64 = 2 << 30;
 /// h9's limit.
 pub const max_memory: u64 = 32 << 30;
+/// max_connections for clusters minipg initializes on Windows, where a
+/// machine commits all of its memory up front: what fits `min_memory`
+/// with Postgres's other defaults (server.zig).
+pub const windows_connections: u64 = 20;
 
 /// The settings that decide how much memory Postgres can use, with
 /// Postgres's defaults.
@@ -214,6 +218,15 @@ test "small settings keep the old minimum" {
     var s: Settings = .{};
     s.set("max_connections", "10");
     try testing.expectEqual(min_memory, s.memory());
+}
+
+test "Windows clusters fit the minimum machine" {
+    var s: Settings = .{};
+    s.set("max_connections", "20");
+    try testing.expectEqual(min_memory, s.memory());
+    try testing.expect(s.need() <= min_memory);
+    s.set("max_connections", "40");
+    try testing.expect(s.need() > min_memory);
 }
 
 test "huge settings are capped at h9's limit" {

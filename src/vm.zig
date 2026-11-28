@@ -111,6 +111,30 @@ pub fn runServer(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, r
     return if (native) runServerProcess(io, arena, r) else runServerMachine(gpa, io, arena, r);
 }
 
+/// How long a server start waits for guest memory on Windows.
+const memory_wait_ms = 20_000;
+
+/// h9.Machine.init, waiting on Windows while it fails for guest memory.
+/// Windows commits a machine's whole memory up front (pgconf.zig), and a
+/// server that was just killed or stopped gives its memory back only once
+/// its process has fully exited, which can be a few seconds after its
+/// control socket goes, so a restart right after can find none free.
+fn initServerMachine(gpa: std.mem.Allocator, io: std.Io, opts: h9.Machine.Options, log: *std.Io.Writer) !h9.Machine {
+    var waited: u32 = 0;
+    while (true) {
+        return h9.Machine.init(gpa, io, opts) catch |err| {
+            if (!sys.is_windows or err != error.OutOfGuestMemory or waited >= memory_wait_ms) return err;
+            if (waited == 0) {
+                log.print("not enough memory for a {d} MB machine yet; waiting up to {d} s for it to free\n", .{ (opts.policy.memory orelse 0) >> 20, memory_wait_ms / 1000 }) catch {};
+                log.flush() catch {};
+            }
+            io.sleep(.fromMilliseconds(250), .awake) catch return err;
+            waited += 250;
+            continue;
+        };
+    }
+}
+
 fn runServerMachine(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator, r: ServerRun) RunResult {
     const opts: h9.Machine.Options = .{
         .engine = backend(),
@@ -128,7 +152,7 @@ fn runServerMachine(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator
         .signals = r.signals,
         .stdio = .{ .out = r.log, .err = r.log, .in = r.in, .in_cancel = r.in_cancel },
     };
-    var machine = h9.Machine.init(gpa, io, opts) catch |err|
+    var machine = initServerMachine(gpa, io, opts, r.log) catch |err|
         return .{ .status = null, .err_msg = std.fmt.allocPrint(arena, "cannot create a machine: {s} ({t})", .{ unavailable(err), err }) catch "cannot create a machine" };
     defer machine.deinit();
     const prog: h9.Program = .{ .guest = r.prog };
