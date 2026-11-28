@@ -135,7 +135,12 @@ func stubs(server int) []int {
 	return out
 }
 
-// waitStopped waits for a killed server's lock to be released.
+// processExitGrace is how long a killed server's processes may outlive
+// its lock.
+const processExitGrace = 15 * time.Second
+
+// waitStopped waits for a killed server's lock to be released, and then
+// for its processes to be gone.
 func (e *env) waitStopped(pgdb string, pgid int) {
 	e.t.Helper()
 	start := time.Now()
@@ -150,10 +155,23 @@ func (e *env) waitStopped(pgdb string, pgid int) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	if left := serverProcs(pgid); len(left) > 0 {
-		e.t.Errorf("the lock is free but the server's processes remain: %v", left)
+	released := time.Since(start)
+	// The lock goes when the kernel closes the dead server's handles, and
+	// on Windows that comes before the process is gone: TerminateProcess
+	// returns at once, and the process lingers while its address space
+	// (the WHP machine's committed guest memory, gigabytes) is torn down.
+	// So the processes get a while longer to go; one still there after
+	// that is stuck.
+	gone := time.Now().Add(processExitGrace)
+	left := serverProcs(pgid)
+	for len(left) > 0 && time.Now().Before(gone) {
+		time.Sleep(100 * time.Millisecond)
+		left = serverProcs(pgid)
 	}
-	e.t.Logf("lock released %v after the kill", time.Since(start).Round(time.Millisecond))
+	if len(left) > 0 {
+		e.t.Errorf("the server's processes remain %v after its lock was released: %v", processExitGrace, left)
+	}
+	e.t.Logf("lock released %v after the kill, processes gone %v after", released.Round(time.Millisecond), time.Since(start).Round(time.Millisecond))
 }
 
 // requireStubs skips a test that kills h9 stubs on a server that has none:
