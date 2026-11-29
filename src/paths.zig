@@ -5,6 +5,7 @@
 //!   what        Linux                                macOS
 //!   runtime     $XDG_RUNTIME_DIR/minipg/<key>/       $TMPDIR/minipg-$UID/<key>/
 //!   logs        ~/.local/state/minipg/logs/<key>.log ~/Library/Logs/minipg/<key>.log
+//!               (and <key>.stderr beside it)
 //!   roots       ~/.cache/minipg/roots/<digest>/      ~/Library/Caches/minipg/roots/<digest>/
 //!
 //!   what        Windows
@@ -45,6 +46,12 @@ pub const Dirs = struct {
 
     pub fn logFor(d: Dirs, arena: std.mem.Allocator, k: []const u8) ![]const u8 {
         return std.fmt.allocPrint(arena, "{s}{c}{s}.log", .{ d.logs, std.fs.path.sep, k });
+    }
+
+    /// Where a background server's stderr goes: what it prints outside
+    /// its log, such as a panic's message and stack trace.
+    pub fn stderrFor(d: Dirs, arena: std.mem.Allocator, k: []const u8) ![]const u8 {
+        return std.fmt.allocPrint(arena, "{s}{c}{s}.stderr", .{ d.logs, std.fs.path.sep, k });
     }
 };
 

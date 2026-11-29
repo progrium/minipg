@@ -665,6 +665,8 @@ The `.pgdb` holds only data and settings. Runtime state, logs, and unpacked root
 
 `<key>` is a hash of the `.pgdb` directory's device and inode (on Windows, its volume serial number and file index), so it follows the directory, not its name. On Linux, the runtime directory falls back to `~/.cache/minipg/run/` when `XDG_RUNTIME_DIR` isn't set, and `XDG_STATE_HOME` and `XDG_CACHE_HOME` replace `~/.local/state` and `~/.cache`. Runtime directories are mode 0700; on Windows, `%LOCALAPPDATA%` is already private to your account.
 
+Beside each log, `<key>.stderr` holds what the last background server printed outside its log. It's normally empty. If minipg itself crashes (a panic), its message and stack trace land there, and a command whose server failed to start prints them after the log's tail. On Windows such a crash shows as exit code 3.
+
 On Windows, which lets only administrators (or Developer Mode) make symlinks, the root's symlinks unpack as hard links to their targets, and its few directory links as copies. On Windows, each server also commits its whole guest memory up front (see [Memory](#10-performance); 1 GB for each running tool), so it counts against the page file even while idle. So there `init` sets `max_connections` to 20 instead of Postgres's 100 (Postgres 16 and later, unless `POSTGRES_INITDB_ARGS` sets it), and a server commits 2 GB rather than 5 GB. Raise it in `postgresql.conf` or with `ALTER SYSTEM` and restart for more connections; a `.pgdb` made before this change keeps 100. A server that starts while another's memory is still being freed (right after a crash or `stop`) waits up to 20 seconds for it.
 
 Everything here can be deleted while no server runs. Roots unpack again and logs start over.

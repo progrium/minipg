@@ -142,13 +142,18 @@ fn waitUnlocked(ctx: Ctx, p: Pgdb) !void {
 fn spawn(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !std.process.Child {
     const self = try std.process.executablePathAlloc(ctx.io, ctx.arena);
     const idle = try std.fmt.allocPrint(ctx.arena, "--idle={d}", .{opts.idle_timeout});
+    // Its stderr goes to a file beside its log, not nowhere: a panic
+    // writes its message and stack trace there and nowhere else (on
+    // Windows it then exits 3), and `serverFailed` prints it.
+    const stderr = openStderr(ctx, p);
+    defer if (stderr) |f| f.close(ctx.io);
     const std_handles = sys.StdNoInherit.begin();
     defer std_handles.restore();
     return std.process.spawn(ctx.io, .{
         .argv = &.{ self, "serve", "--background", idle, p.path },
         .stdin = .ignore,
         .stdout = .ignore,
-        .stderr = .ignore,
+        .stderr = if (stderr) |f| .{ .file = f } else .ignore,
         // Its own process group, so a Ctrl-C meant for psql doesn't stop it;
         // on Windows its own hidden console, which closing this one's
         // doesn't end either.
@@ -157,10 +162,33 @@ fn spawn(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !std.process.Child {
     });
 }
 
+/// The background server's stderr file, new for this start, or null to
+/// discard its stderr as before: one that can't be made (an old server
+/// still dying with it open, on Windows) mustn't stop the start.
+fn openStderr(ctx: Ctx, p: Pgdb) ?std.Io.File {
+    const key = paths.key(ctx.arena, p.path) catch return null;
+    const path = ctx.dirs.stderrFor(ctx.arena, key) catch return null;
+    paths.makePrivateDir(ctx.io, ctx.arena, ctx.dirs.logs) catch return null;
+    return std.Io.Dir.cwd().createFile(ctx.io, path, .{ .truncate = true }) catch null;
+}
+
 fn serverFailed(ctx: Ctx, p: Pgdb, code: u8) error{ServerFailed} {
     ctx.warn("the server for {s} failed to start (exit {d}); its log ends:", .{ p.path, code });
     printLogTail(ctx, p, 20);
+    printStderr(ctx, p);
     return error.ServerFailed;
+}
+
+/// Prints what a background server wrote to stderr, if anything: past its
+/// log, that's how a crash in minipg itself shows, such as a panic.
+fn printStderr(ctx: Ctx, p: Pgdb) void {
+    const key = paths.key(ctx.arena, p.path) catch return;
+    const path = ctx.dirs.stderrFor(ctx.arena, key) catch return;
+    const text = std.Io.Dir.cwd().readFileAlloc(ctx.io, path, ctx.arena, .limited(1 << 20)) catch return;
+    const trimmed = std.mem.trim(u8, text, " \r\n");
+    if (trimmed.len == 0) return;
+    ctx.warn("its stderr ({s}):", .{path});
+    std.debug.print("{s}\n", .{trimmed});
 }
 
 /// Prints the last `n` lines of the .pgdb's default log file.
@@ -235,6 +263,7 @@ fn waitFailed(ctx: Ctx, child: std.process.Child, p: Pgdb) !void {
     }
     ctx.warn("the server for {s} stopped before it was ready; its log ends:", .{p.path});
     printLogTail(ctx, p, 20);
+    printStderr(ctx, p);
     return error.ServerFailed;
 }
 
