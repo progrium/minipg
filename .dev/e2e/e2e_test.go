@@ -463,6 +463,21 @@ func TestExec(t *testing.T) {
 	}
 }
 
+// The image's root has no /etc/resolv.conf, so a machine's is h9's, from
+// the host's DNS servers minipg passes it: both a tool machine and the
+// server machine (COPY FROM PROGRAM) name at least one (issue #31).
+func TestNameservers(t *testing.T) {
+	e := newEnv(t)
+	e.must("init", "app.pgdb")
+	if out := e.must("exec", "app.pgdb", "--", "cat", "/etc/resolv.conf"); !strings.Contains(out, "nameserver ") {
+		t.Errorf("tool machine's resolv.conf: %q", out)
+	}
+	got := e.query("app.pgdb", "create temp table r (l text); copy r from program 'cat /etc/resolv.conf'; select count(*) from r where l like 'nameserver %'")
+	if got == "" || got == "0" {
+		t.Errorf("server machine's resolv.conf: %q nameserver lines", got)
+	}
+}
+
 // serve starts `minipg serve` in the foreground and waits until it's ready.
 func (e *env) serve(pgdb string, args ...string) (*exec.Cmd, *bytes.Buffer) {
 	e.t.Helper()

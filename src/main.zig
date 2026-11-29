@@ -102,4 +102,5 @@ test {
     _ = @import("https.zig");
     _ = @import("roots.zig");
     _ = @import("sys.zig");
+    _ = @import("vm.zig");
 }

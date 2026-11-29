@@ -70,6 +70,93 @@ pub fn backend() h9.engine.Choice {
     return .auto;
 }
 
+/// The host's DNS servers, for a machine's Linux root: h9 writes the
+/// guest's /etc/resolv.conf from them when the root has none, as the
+/// Alpine image's doesn't, and lets port 53 reach them. h9's CLI finds
+/// them the same way (hostNameservers in hyper9's src/main.zig), but an
+/// embedder passes its own, and with none the guest can't resolve names.
+/// Google's public servers when the host names none.
+fn hostNameservers(arena: std.mem.Allocator, io: std.Io) error{OutOfMemory}![]const []const u8 {
+    const fallback: []const []const u8 = &.{ "8.8.8.8", "8.8.4.4" };
+    if (sys.is_windows) {
+        const got = try windowsNameservers(arena);
+        return if (got.len > 0) got else fallback;
+    }
+    const text = std.Io.Dir.cwd().readFileAlloc(io, "/etc/resolv.conf", arena, .limited(64 << 10)) catch return fallback;
+    const got = try parseNameservers(arena, text);
+    return if (got.len > 0) got else fallback;
+}
+
+/// The `nameserver` addresses in resolv.conf text, leaving out scoped IPv6
+/// ones (fe80::1%eth0), which mean nothing in the guest.
+fn parseNameservers(arena: std.mem.Allocator, text: []const u8) error{OutOfMemory}![]const []const u8 {
+    var out: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |l| {
+        var f = std.mem.tokenizeAny(u8, l, " \t\r");
+        const key = f.next() orelse continue;
+        if (!std.mem.eql(u8, key, "nameserver")) continue;
+        const a = f.next() orelse continue;
+        if (std.mem.indexOfScalar(u8, a, '%') != null) continue;
+        if (h9.policy.parseIp(a) == null) continue;
+        try out.append(arena, a);
+    }
+    return out.items;
+}
+
+/// The host's DNS servers on Windows, which has no /etc/resolv.conf: the
+/// IPv4 ones GetNetworkParams lists, every adapter's, in the order the
+/// host asks them (as hyper9's CLI finds them).
+fn windowsNameservers(arena: std.mem.Allocator) error{OutOfMemory}![]const []const u8 {
+    const W = struct {
+        const IpAddrString = extern struct { next: ?*IpAddrString, addr: [16]u8, mask: [16]u8, context: u32 };
+        const FixedInfo = extern struct {
+            host: [132]u8,
+            domain: [132]u8,
+            current: ?*IpAddrString,
+            list: IpAddrString,
+            node_type: u32,
+            scope: [260]u8,
+            routing: u32,
+            proxy: u32,
+            dns: u32,
+        };
+        extern "iphlpapi" fn GetNetworkParams(info: ?*anyopaque, len: *u32) callconv(.winapi) u32;
+    };
+    var len: u32 = 0;
+    _ = W.GetNetworkParams(null, &len);
+    len = @max(len, @sizeOf(W.FixedInfo));
+    const buf = try arena.alignedAlloc(u8, .of(W.FixedInfo), len);
+    if (W.GetNetworkParams(buf.ptr, &len) != 0) return &.{};
+    const fi: *const W.FixedInfo = @ptrCast(buf.ptr);
+    var out: std.ArrayList([]const u8) = .empty;
+    var it: ?*const W.IpAddrString = &fi.list;
+    while (it) |a| : (it = a.next) {
+        const s = std.mem.sliceTo(&a.addr, 0);
+        if (s.len == 0 or std.mem.eql(u8, s, "0.0.0.0") or h9.policy.parseIp(s) == null) continue;
+        try out.append(arena, try arena.dupe(u8, s));
+    }
+    return out.items;
+}
+
+test parseNameservers {
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const got = try parseNameservers(arena_state.allocator(),
+        \\# generated
+        \\search example.internal
+        \\nameserver 10.0.0.53
+        \\nameserver  fe80::1%eth0
+        \\nameserver 2001:4860:4860::8888
+        \\nameserver not-an-address
+        \\options ndots:1
+        \\
+    );
+    try std.testing.expectEqual(2, got.len);
+    try std.testing.expectEqualStrings("10.0.0.53", got[0]);
+    try std.testing.expectEqualStrings("2001:4860:4860::8888", got[1]);
+}
+
 fn unavailable(err: anyerror) []const u8 {
     return h9.engine.whyUnavailable(.auto) orelse @errorName(err);
 }
@@ -141,6 +228,7 @@ fn runServerMachine(gpa: std.mem.Allocator, io: std.Io, arena: std.mem.Allocator
         .mounts = linuxRoot(arena, sys.kernPath(arena, r.root.dir) catch r.root.dir) catch return .{ .status = null, .err_msg = "out of memory" },
         .cwd = sys.kernPath(arena, r.pgdb) catch r.pgdb,
         .env = r.env,
+        .nameservers = hostNameservers(arena, io) catch return .{ .status = null, .err_msg = "out of memory" },
         .guest_tools = false,
         .console_tty = false,
         .policy = .{
@@ -208,6 +296,7 @@ fn runToolMachine(gpa: std.mem.Allocator, io: std.Io, env_map: *const std.proces
         .mounts = try linuxRoot(path_arena.allocator(), try sys.kernPath(path_arena.allocator(), r.root.dir)),
         .cwd = try sys.kernPath(path_arena.allocator(), r.cwd),
         .env = env.items,
+        .nameservers = try hostNameservers(path_arena.allocator(), io),
         .guest_tools = false,
         .console_tty = tty,
         .policy = .{
