@@ -11,7 +11,8 @@ pub const Error = error{
     ServerError,
     /// The server sent something this client doesn't speak.
     Protocol,
-    /// The server asked for an authentication method other than SCRAM or trust.
+    /// The server asked for an authentication method other than SCRAM or
+    /// trust (cleartext and MD5 are refused, so the password never leaves).
     UnsupportedAuth,
     OutOfMemory,
     ReadFailed,
@@ -111,6 +112,10 @@ pub const Conn = struct {
         try c.send(null, body.items);
 
         var scram: ?Scram = null;
+        // Once SCRAM starts, the server must prove it knows the password
+        // before it can say we're in: a server that skips to
+        // AuthenticationOk is an impostor.
+        var server_verified = false;
         while (true) {
             const t = try c.recv();
             switch (t) {
@@ -118,7 +123,10 @@ pub const Conn = struct {
                     var r: Io.Reader = .fixed(c.msg.items);
                     const code = r.takeInt(u32, .big) catch return error.Protocol;
                     switch (code) {
-                        0 => {},
+                        0 => if (scram != null and !server_verified) {
+                            try c.setErr("the server skipped SCRAM's final step");
+                            return error.Protocol;
+                        },
                         10 => {
                             // SASL: SCRAM-SHA-256 must be among the mechanisms.
                             if (std.mem.indexOf(u8, c.msg.items[4..], "SCRAM-SHA-256") == null) return error.UnsupportedAuth;
@@ -143,15 +151,11 @@ pub const Conn = struct {
                                 try c.setErr("server signature mismatch");
                                 return error.Protocol;
                             }
+                            server_verified = true;
                         },
-                        3 => {
-                            // Cleartext: only ever on loopback here.
-                            var m: std.ArrayList(u8) = .empty;
-                            defer m.deinit(c.gpa);
-                            try m.appendSlice(c.gpa, opts.password);
-                            try m.append(c.gpa, 0);
-                            try c.send('p', m.items);
-                        },
+                        // Cleartext (3) and MD5 (5) are refused: minipg's
+                        // clusters always ask for SCRAM, so a server asking
+                        // for the password itself isn't one of them.
                         else => return error.UnsupportedAuth,
                     }
                 },
@@ -280,6 +284,34 @@ fn appendInt(gpa: std.mem.Allocator, l: *std.ArrayList(u8), comptime T: type, v:
     try l.appendSlice(gpa, &b);
 }
 
+/// The most PBKDF2 iterations the client does for a server.
+const max_iterations = 1_000_000;
+
+/// The SCRAM-SHA-256 verifier Postgres stores for `password`, as
+/// `ALTER ROLE ... PASSWORD` takes it pre-hashed: the password itself then
+/// never reaches the server, or its log.
+pub fn scramVerifier(arena: std.mem.Allocator, io: Io, password: []const u8) ![]const u8 {
+    const Hmac = Scram.Hmac;
+    const b64 = Scram.b64;
+    const iterations = 4096;
+    var salt: [16]u8 = undefined;
+    io.random(&salt);
+    var salted: [32]u8 = undefined;
+    try std.crypto.pwhash.pbkdf2(&salted, password, &salt, iterations, Hmac);
+    var client_key: [32]u8 = undefined;
+    Hmac.create(&client_key, "Client Key", &salted);
+    var stored_key: [32]u8 = undefined;
+    Scram.Sha256.hash(&client_key, &stored_key, .{});
+    var server_key: [32]u8 = undefined;
+    Hmac.create(&server_key, "Server Key", &salted);
+    var sb: [24]u8 = undefined;
+    var kb: [44]u8 = undefined;
+    var vb: [44]u8 = undefined;
+    return std.fmt.allocPrint(arena, "SCRAM-SHA-256${d}:{s}${s}:{s}", .{
+        iterations, b64.Encoder.encode(&sb, &salt), b64.Encoder.encode(&kb, &stored_key), b64.Encoder.encode(&vb, &server_key),
+    });
+}
+
 /// SCRAM-SHA-256 without channel binding (RFC 5802, RFC 7677).
 const Scram = struct {
     const Hmac = std.crypto.auth.hmac.sha2.HmacSha256;
@@ -323,7 +355,9 @@ const Scram = struct {
                 else => {},
             }
         }
-        if (!std.mem.startsWith(u8, nonce, &s.nonce) or iters == 0) return error.Protocol;
+        // Postgres uses 4096 (scram_iterations); a server asking for far
+        // more would only keep this client busy.
+        if (!std.mem.startsWith(u8, nonce, &s.nonce) or iters == 0 or iters > max_iterations) return error.Protocol;
         var salt: [128]u8 = undefined;
         const salt_len = try b64.Decoder.calcSizeForSlice(salt_b64);
         if (salt_len > salt.len) return error.Protocol;

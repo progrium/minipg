@@ -169,7 +169,7 @@ fn openStderr(ctx: Ctx, p: Pgdb) ?std.Io.File {
     const key = paths.key(ctx.arena, p.path) catch return null;
     const path = ctx.dirs.stderrFor(ctx.arena, key) catch return null;
     paths.makePrivateDir(ctx.io, ctx.arena, ctx.dirs.logs) catch return null;
-    return std.Io.Dir.cwd().createFile(ctx.io, path, .{ .truncate = true }) catch null;
+    return std.Io.Dir.cwd().createFile(ctx.io, path, .{ .truncate = true, .permissions = paths.private_file }) catch null;
 }
 
 fn serverFailed(ctx: Ctx, p: Pgdb, code: u8) error{ServerFailed} {

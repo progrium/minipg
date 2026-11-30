@@ -46,7 +46,7 @@ Download the zip for your platform from the releases page, unzip it, and put `mi
 
 | Platform | h9 backend | Needs | Tested |
 |---|---|---|---|
-| Linux x86_64 | KVM, or h9's native backend without it | Linux 5.11 or later | Yes, on the native backend |
+| Linux x86_64 | KVM, or h9's emulator without it (`MINIPG_ENGINE=sud`: its faster native backend) | Linux 5.11 or later | Yes, on the native backend |
 | Linux arm64 | KVM | Read and write access to `/dev/kvm` | Builds; not run |
 | macOS (Apple Silicon) | Hypervisor.framework | The hypervisor entitlement (release builds are signed ad hoc with it) | Builds; not run |
 | Windows x86_64 | Windows Hypervisor Platform (WHP) | Windows 10 1803 or later, with the Windows Hypervisor Platform feature turned on | Yes, on WHP |
@@ -386,6 +386,7 @@ A `.pgdb` remembers its major. Opening one whose root isn't cached, such as afte
 - `MINIPG_OFFLINE=1` turns downloads off. Commands that would download fail instead, naming what's missing.
 - `MINIPG_REGISTRY` points minipg at another registry: `host`, or `host/repository` for a mirror that stores images under another path.
 - Downloads honor `HTTPS_PROXY`, `NO_PROXY`, and `SSL_CERT_FILE`.
+- Every manifest, config and layer is checked against its sha256 digest, so a mirror or proxy can't substitute another image for the one a tag's index names.
 
 ### Locale and collation
 
@@ -412,7 +413,9 @@ minipg trims what a server doesn't need from the image: LLVM, headers, and docum
 
 ## 9. Containers and CI
 
-minipg needs no installation, no privileges, and no devices in a container. The Linux binary is static, and without `/dev/kvm`, h9 runs Postgres on its native backend, which needs only Linux 5.11 or later. There's no `--privileged`, no `--device`, and no extra capabilities to grant. minipg's own end-to-end tests run this way on stock GitHub runners.
+minipg needs no installation, no privileges, and no devices in a container. The Linux binary is static, and without `/dev/kvm`, h9 runs Postgres on its emulator. Setting `MINIPG_ENGINE=sud` has it use its native backend instead, which is faster and needs only Linux 5.11 or later. There's no `--privileged`, no `--device`, and no extra capabilities to grant. minipg's own end-to-end tests run this way on stock GitHub runners.
+
+The native backend is fast but isn't a sandbox. Postgres's processes run on the host CPU in h9's own process, so anyone who can run code as the Postgres superuser (with `COPY ... TO PROGRAM`, an untrusted language, or a malicious dump) runs it on the host as the user running minipg. That's why minipg never picks it by itself: use it for trusted workloads, such as a test suite's own database, and use KVM where the database holds anything you need to protect.
 
 A test job can be as small as this:
 
@@ -487,7 +490,7 @@ KVM (on Linux) and Hypervisor.framework (on macOS) avoid the native backend's ma
 
 ## 12. Troubleshooting
 
-**"cannot create a machine: ... no usable hypervisor".** On Windows, turn on the Windows Hypervisor Platform feature (see [Installing](#2-installing)). On Linux without KVM, minipg uses h9's native backend, which needs Linux 5.11 or later.
+**"cannot create a machine: ... no usable hypervisor".** On Windows, turn on the Windows Hypervisor Platform feature (see [Installing](#2-installing)). On Linux without KVM, minipg uses h9's emulator, or with `MINIPG_ENGINE=sud` its native backend, which needs Linux 5.11 or later and isn't a sandbox (see [Containers and CI](#9-containers-and-ci)).
 
 **"waiting for the server for app.pgdb to start..."** The first start unpacks the root and runs initdb, which can take several seconds, longer on a slow disk. Later starts take about 2 seconds. If it never finishes, minipg prints the end of the server's log.
 
@@ -618,6 +621,7 @@ Print minipg's version, or the usage summary.
 | `MINIPG_IDLE` | Seconds a background server waits without clients before stopping. Default 60. |
 | `MINIPG_OFFLINE` | When set, never download Postgres roots. |
 | `MINIPG_REGISTRY` | Registry to download roots from: `host`, or `host/repository`. Default Docker Hub. |
+| `MINIPG_ENGINE` | `sud` runs Postgres on h9's native backend on x86_64 Linux. Faster than the emulator without KVM, but not a sandbox (see [Containers and CI](#9-containers-and-ci)). Default: the host's hypervisor, else h9's emulator. |
 
 **Read by `init`,** with the same meaning as in the Docker image:
 

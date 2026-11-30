@@ -494,33 +494,26 @@ pub fn restore(ctx: Ctx, args: cli.Args) !u8 {
     in.initFd(fd, &in_buf);
     // pg_dump's custom format starts with PGDMP; anything else is SQL.
     const head = in.interface.peek(5) catch "";
+    // A private temporary directory: the SQL tool's cwd, or where a
+    // custom-format dump from stdin goes.
+    var tmp_dir: ?[]const u8 = null;
+    defer if (tmp_dir) |t| std.Io.Dir.cwd().deleteTree(ctx.io, t) catch {};
     if (!std.mem.eql(u8, head, "PGDMP")) {
-        // SQL through psql's stdin; query results are dropped, errors stop it.
-        return runToolOnWith(ctx, args, p, &.{ "psql", "-X", "-q", "-o", "/dev/null", "-v", "ON_ERROR_STOP=1", "-d", db }, &in, null);
+        // SQL through psql's stdin; query results are dropped, errors stop
+        // it. Its cwd is an empty directory, not the caller's: a dump's
+        // psql meta-commands (\! cmd, \o file, \copy ... to) then can't
+        // write into the caller's files.
+        const t = privateTemp(ctx) catch |err| return ctx.fail("temporary directory: {t}", .{err});
+        tmp_dir = t;
+        return runToolOnWith(ctx, args, p, &.{ "psql", "-X", "-q", "-o", "/dev/null", "-v", "ON_ERROR_STOP=1", "-d", db }, &in, t);
     }
     // pg_restore reads an archive from a file: in h9 it misreads one from
     // stdin. A dump on stdin goes to a temporary file first.
-    var tmp_dir: ?[]const u8 = null;
-    defer if (tmp_dir) |t| std.Io.Dir.cwd().deleteTree(ctx.io, t) catch {};
     if (file == null) {
-        var rnd: [8]u8 = undefined;
-        ctx.io.random(&rnd);
-        const tmp_root = if (builtin.os.tag == .windows)
-            ctx.getenv("TEMP") orelse ctx.getenv("TMP") orelse return ctx.fail("TEMP isn't set", .{})
-        else
-            ctx.getenv("TMPDIR") orelse "/tmp";
-        const made = try std.fs.path.join(ctx.arena, &.{ tmp_root, try std.fmt.allocPrint(ctx.arena, "minipg-restore-{x}", .{&rnd}) });
-        try paths.makePrivateDir(ctx.io, ctx.arena, made);
-        tmp_dir = made;
-        // The machine binds this directory, and h9 needs its real path:
-        // macOS's TMPDIR is under /var, a symlink to /private/var, and
-        // Windows' TEMP can differ in case (C:\Windows\TEMP for Temp) or
-        // use 8.3 short names (C:\Users\RUNNER~1). A dump file given by
-        // path is resolved the same way.
-        const t = std.Io.Dir.cwd().realPathFileAlloc(ctx.io, made, ctx.arena) catch |err|
-            return ctx.fail("{s}: {t}", .{ made, err });
+        const t = privateTemp(ctx) catch |err| return ctx.fail("temporary directory: {t}", .{err});
+        tmp_dir = t;
         const f = try std.fs.path.join(ctx.arena, &.{ t, "dump" });
-        var out = try std.Io.Dir.cwd().createFile(ctx.io, f, .{});
+        var out = try std.Io.Dir.cwd().createFile(ctx.io, f, .{ .permissions = paths.private_file });
         defer out.close(ctx.io);
         var wbuf: [64 << 10]u8 = undefined;
         var w = out.writer(ctx.io, &wbuf);
@@ -532,6 +525,26 @@ pub fn restore(ctx: Ctx, args: cli.Args) !u8 {
     const dir = std.fs.path.dirname(file.?) orelse ".";
     const argv: []const []const u8 = &.{ "pg_restore", "--no-owner", "--no-acl", "--exit-on-error", "-d", db, std.fs.path.basename(file.?) };
     return runToolOnWith(ctx, args, p, argv, null, dir);
+}
+
+/// A new private directory in the system's temporary directory, by its
+/// real path. The machine binds it, and h9 needs its real path: macOS's
+/// TMPDIR is under /var, a symlink to /private/var, and Windows' TEMP can
+/// differ in case (C:\Windows\TEMP for Temp) or use 8.3 short names
+/// (C:\Users\RUNNER~1). A dump file given by path is resolved the same way.
+fn privateTemp(ctx: Ctx) ![]const u8 {
+    var rnd: [8]u8 = undefined;
+    ctx.io.random(&rnd);
+    const tmp_root = if (builtin.os.tag == .windows)
+        ctx.getenv("TEMP") orelse ctx.getenv("TMP") orelse return error.NoTempDir
+    else
+        ctx.getenv("TMPDIR") orelse "/tmp";
+    const made = try std.fs.path.join(ctx.arena, &.{ tmp_root, try std.fmt.allocPrint(ctx.arena, "minipg-restore-{x}", .{&rnd}) });
+    try paths.makePrivateDir(ctx.io, ctx.arena, made);
+    return std.Io.Dir.cwd().realPathFileAlloc(ctx.io, made, ctx.arena) catch |err| {
+        std.Io.Dir.cwd().deleteTree(ctx.io, made) catch {};
+        return err;
+    };
 }
 
 pub fn dbs(ctx: Ctx, args: cli.Args) !u8 {
@@ -630,8 +643,10 @@ pub fn passwd(ctx: Ctx, args: cli.Args) !u8 {
     const c = admin(ctx, p, r, "postgres") catch return 1;
     defer c.close();
     const pw = ctx.getenv("POSTGRES_PASSWORD") orelse try pgdb_mod.generatePassword(ctx.arena, ctx.io);
-    // Postgres hashes it with SCRAM before storing it (password_encryption).
-    _ = c.query(ctx.arena, try std.fmt.allocPrint(ctx.arena, "alter role {s} password {s}", .{ try ident(ctx.arena, p.config.user), try literal(ctx.arena, pw) })) catch
+    // Hashed here, as psql's \password does, so the password itself never
+    // reaches the server, where log_statement would log it.
+    const verifier = try pgwire.scramVerifier(ctx.arena, ctx.io, pw);
+    _ = c.query(ctx.arena, try std.fmt.allocPrint(ctx.arena, "alter role {s} password {s}", .{ try ident(ctx.arena, p.config.user), try literal(ctx.arena, verifier) })) catch
         return ctx.fail("{s}", .{c.err_msg});
     p.config.password = pw;
     p.save(ctx.arena, ctx.io) catch |err| {

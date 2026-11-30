@@ -111,6 +111,9 @@ pub fn serve(ctx: Ctx, p: Pgdb, opts: Options) !u8 {
     // Runtime directory and log file.
     const key = try paths.key(arena, p.path);
     const runtime = try ctx.dirs.runtimeFor(arena, key);
+    // The parent too: on macOS without TMPDIR it's in the shared /tmp,
+    // where someone else could have made it first.
+    try paths.makePrivateDir(io, arena, ctx.dirs.runtime);
     try paths.makePrivateDir(io, arena, runtime);
     const log_path = opts.log_file orelse blk: {
         try paths.makePrivateDir(io, arena, ctx.dirs.logs);
@@ -118,7 +121,7 @@ pub fn serve(ctx: Ctx, p: Pgdb, opts: Options) !u8 {
     };
     // In the arena: the control and monitor threads use it until the process exits.
     const log = try logwin.Log.init(arena, io, logwin.default_size);
-    log.file = std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true }) catch |err|
+    log.file = std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .permissions = paths.private_file }) catch |err|
         return ctx.fail("log file {s}: {t}", .{ log_path, err });
     if (opts.foreground) log.echo = std.Io.File.stdout();
 
@@ -135,6 +138,10 @@ pub fn serve(ctx: Ctx, p: Pgdb, opts: Options) !u8 {
     if (opts.port != null and !socket_only and !net.portFree(opts.listen, port))
         return ctx.fail("port {d} is in use", .{port});
 
+    if (!native and vm.backend() == .sud)
+        log.note("warning: MINIPG_ENGINE=sud runs Postgres on h9's sud engine, which isn't a sandbox: code run as the Postgres superuser runs on this host as you", .{});
+    if (!socket_only and !net.isLoopback(opts.listen))
+        log.note("warning: listening on {s} without TLS; connections, passwords aside (SCRAM), cross the network in the clear", .{opts.listen});
     if (!std.mem.eql(u8, p.config.pg_arch, roots.host_arch) and p.config.pg_arch.len > 0)
         log.note("warning: {s} was created on {s} and this host is {s}; Postgres doesn't promise its data files carry across", .{ p.name(), p.config.pg_arch, roots.host_arch });
 
@@ -239,6 +246,8 @@ pub fn serve(ctx: Ctx, p: Pgdb, opts: Options) !u8 {
         "jit=off",
     });
     const trust_hba = try p.sub(arena, ".trust_hba.conf");
+    // One a killed --trust server left behind.
+    std.Io.Dir.cwd().deleteFile(io, trust_hba) catch {};
     if (opts.trust) {
         try std.Io.Dir.cwd().writeFile(io, .{
             .sub_path = trust_hba,
@@ -480,7 +489,7 @@ pub fn initialize(ctx: Ctx, p: Pgdb) !u8 {
     try paths.makePrivateDir(io, arena, ctx.dirs.logs);
     const log_path = try ctx.dirs.logFor(arena, key);
     const log = try logwin.Log.init(arena, io, 64 << 10);
-    log.file = std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true }) catch |err|
+    log.file = std.Io.Dir.cwd().createFile(io, log_path, .{ .truncate = true, .permissions = paths.private_file }) catch |err|
         return ctx.fail("log file {s}: {t}", .{ log_path, err });
     log.note("initializing a Postgres {s} cluster in {s}", .{ root.meta.version, p.path });
 

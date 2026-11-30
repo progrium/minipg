@@ -64,7 +64,7 @@ Every command takes the `.pgdb` first; a bare path is shorthand for `shell`. `-d
 
 ### Other Postgres majors
 
-The binary embeds one major (18 by default). `init --pg 17` makes a `.pgdb` on another, downloading `postgres:17-alpine` from Docker Hub for this host's arch, trimming it as the build does, and caching it by digest. A `.pgdb` remembers its major, and opening one whose root isn't cached downloads it again. `MINIPG_OFFLINE=1` turns downloads off, and `MINIPG_REGISTRY` names another registry (`host`, or `host/repository`). Downloads honor `HTTPS_PROXY`, `NO_PROXY`, and `SSL_CERT_FILE`.
+The binary embeds one major (18 by default). `init --pg 17` makes a `.pgdb` on another, downloading `postgres:17-alpine` from Docker Hub for this host's arch, trimming it as the build does, and caching it by digest. A `.pgdb` remembers its major, and opening one whose root isn't cached downloads it again. `MINIPG_OFFLINE=1` turns downloads off, and `MINIPG_REGISTRY` names another registry (`host`, or `host/repository`). Every manifest and blob is checked against its sha256 digest. Downloads honor `HTTPS_PROXY`, `NO_PROXY`, and `SSL_CERT_FILE`.
 
 ### Servers
 
@@ -88,7 +88,7 @@ psql, pg_dump, and the other tools run in their own short-lived h9 machine (abou
 
 | Platform | h9 backend | Needs | Tested |
 |---|---|---|---|
-| Linux x86_64 | KVM, or h9's native backend without it | Linux 5.11 or later | Yes, native backend |
+| Linux x86_64 | KVM, or h9's emulator without it (`MINIPG_ENGINE=sud`: its faster native backend) | Linux 5.11 or later | Yes, native backend |
 | Linux arm64 | KVM | read/write `/dev/kvm` | Builds; not run |
 | macOS (Apple Silicon) | Hypervisor.framework | the hypervisor entitlement (the build signs ad hoc) | Not run |
 | Windows x86_64 | Windows Hypervisor Platform (WHP) | Windows 10 1803 or later, with the Windows Hypervisor Platform feature on | Yes, on WHP |
@@ -101,7 +101,7 @@ On Windows, turn the feature on in Settings > System > Optional features > More 
 
 ## In containers and CI
 
-Nothing needs installing or privileges: the Linux binary is static, and without `/dev/kvm` h9 runs Postgres on its native backend, which needs Linux 5.11 or later and nothing else (no `--privileged`, no devices). minipg's own e2e suite runs that way in CI, on stock GitHub runners. The first command unpacks the root into the cache directory, so mount or cache `~/.cache/minipg` to skip that on later runs. A test job can be as small as:
+Nothing needs installing or privileges: the Linux binary is static, and without `/dev/kvm` h9 runs Postgres on its emulator (no `--privileged`, no devices). `MINIPG_ENGINE=sud` has it use its native backend instead, which is faster and needs Linux 5.11 or later; minipg's own e2e suite runs that way in CI, on stock GitHub runners. The native backend isn't a sandbox: whoever can run code as the Postgres superuser (`COPY ... TO PROGRAM`, say) runs it on the host as you, so minipg uses it only when asked, for trusted workloads such as tests. The first command unpacks the root into the cache directory, so mount or cache `~/.cache/minipg` to skip that on later runs. A test job can be as small as:
 
 ```sh
 minipg init test.pgdb

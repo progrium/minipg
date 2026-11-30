@@ -125,6 +125,21 @@ fn safe(name: []const u8) bool {
     return true;
 }
 
+/// Whether none of `name`'s parent directories in `dest` is a symlink. An
+/// earlier entry can make `dir` a link to anywhere on the host, and an
+/// entry under `dir/` would then delete, read or write there: whiteouts
+/// delete through it, hard links copy from it. Layers are diffs of real
+/// trees, so they never name a path through a link of their own.
+fn parentsReal(io: Io, dest: Io.Dir, name: []const u8) bool {
+    var i: usize = 0;
+    while (std.mem.indexOfScalarPos(u8, name, i, '/')) |slash| : (i = slash + 1) {
+        if (slash == 0) continue;
+        const st = dest.statFile(io, name[0..slash], .{ .follow_symlinks = false }) catch return true;
+        if (st.kind == .sym_link) return false;
+    }
+    return true;
+}
+
 /// Applies one layer to `dest`.
 pub fn apply(gpa: std.mem.Allocator, io: Io, dest: Io.Dir, tar: *Io.Reader) !void {
     var arena_state: std.heap.ArenaAllocator = .init(gpa);
@@ -134,7 +149,7 @@ pub fn apply(gpa: std.mem.Allocator, io: Io, dest: Io.Dir, tar: *Io.Reader) !voi
     var links: std.ArrayList(Link) = .empty;
     while (try t.next()) |e| {
         if (e.name.len == 0) continue;
-        if (!safe(e.name)) return error.UnsafePath;
+        if (!safe(e.name) or !parentsReal(io, dest, e.name)) return error.UnsafePath;
         const dir = std.fs.path.dirname(e.name);
         const base = std.fs.path.basename(e.name);
         // Whiteouts: an opaque directory drops what earlier layers put in
@@ -170,9 +185,20 @@ pub fn apply(gpa: std.mem.Allocator, io: Io, dest: Io.Dir, tar: *Io.Reader) !voi
                 } else try dest.symLink(io, e.link, e.name, .{});
             },
             '1' => {
-                if (!safe(e.link)) return error.UnsafePath;
                 const src = std.mem.trimStart(u8, e.link, "./");
+                if (!safe(src) or !parentsReal(io, dest, src)) return error.UnsafePath;
                 dest.deleteTree(io, e.name) catch {};
+                // A hard link to a symlink is that symlink again: copying
+                // it would follow it out of the root.
+                const src_kind = if (dest.statFile(io, src, .{ .follow_symlinks = false })) |st| st.kind else |_| null;
+                if (src_kind == .sym_link) {
+                    var lbuf: [std.fs.max_path_bytes]u8 = undefined;
+                    const n = try dest.readLink(io, src, &lbuf);
+                    if (is_windows) {
+                        try links.append(t.arena, .{ .name = e.name, .target = try t.arena.dupe(u8, lbuf[0..n]) });
+                    } else try dest.symLink(io, lbuf[0..n], e.name, .{});
+                    continue;
+                }
                 // A copy rather than a link, so the tree packs and moves
                 // simply; the duplicates are small.
                 dest.copyFile(src, dest, e.name, io, .{}) catch |err| switch (err) {
@@ -254,10 +280,12 @@ fn copyTree(arena: std.mem.Allocator, io: Io, dest: Io.Dir, from: []const u8, to
     };
 }
 
+/// Sets a file's permission bits, without setuid, setgid or sticky: a
+/// root's files are the host user's, and none needs them in h9.
 fn setMode(arena: std.mem.Allocator, dest: Io.Dir, name: []const u8, mode: u32) void {
     if (is_windows) return;
     const z = arena.dupeSentinel(u8, name, 0) catch return;
-    _ = std.c.fchmodat(dest.handle, z, @intCast(mode), 0);
+    _ = std.c.fchmodat(dest.handle, z, @intCast(mode & 0o777), 0);
 }
 
 test "reader parses ustar and pax" {
@@ -309,4 +337,78 @@ fn makeHeader(h: *[block]u8, name: []const u8, kind: u8, size: usize, link: []co
     var sum: u32 = 0;
     for (h) |b| sum += b;
     _ = std.fmt.bufPrint(h[148..155], "{o:0>6}\x00", .{sum}) catch unreachable;
+}
+
+/// A tar of `entries` (name, kind, link, data), for the tests.
+fn testTar(arena: std.mem.Allocator, entries: []const [4][]const u8) ![]u8 {
+    var out: std.ArrayList(u8) = .empty;
+    for (entries) |en| {
+        var h: [block]u8 = undefined;
+        makeHeader(&h, en[0], en[1][0], en[3].len, en[2]);
+        try out.appendSlice(arena, &h);
+        try out.appendSlice(arena, en[3]);
+        try out.appendNTimes(arena, 0, std.mem.alignForward(usize, en[3].len, block) - en[3].len);
+    }
+    try out.appendNTimes(arena, 0, block * 2);
+    return out.items;
+}
+
+test "entries can't reach through a symlink out of the root" {
+    if (is_windows) return;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "outside/dir");
+    try tmp.dir.createDirPath(io, "root");
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside/victim", .data = "precious" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside/dir/f", .data = "precious" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "outside/secret", .data = "secret" });
+    const outside = try tmp.dir.realPathFileAlloc(io, "outside", a);
+    var root = try tmp.dir.openDir(io, "root", .{});
+    defer root.close(io);
+
+    const cases = [_][]const [4][]const u8{
+        // A whiteout through the link deletes outside/victim.
+        &.{ .{ "esc", "2", outside, "" }, .{ "esc/.wh.victim", "0", "", "" } },
+        // An opaque whiteout through it deletes outside/dir.
+        &.{ .{ "esc", "2", outside, "" }, .{ "esc/dir/.wh..wh..opq", "0", "", "" } },
+        // A hard link through it copies outside/secret into the root.
+        &.{ .{ "esc", "2", outside, "" }, .{ "copied", "1", "esc/secret", "" } },
+        // A file through it.
+        &.{ .{ "esc", "2", outside, "" }, .{ "esc/new", "0", "", "x" } },
+    };
+    for (cases) |entries| {
+        var r: Io.Reader = .fixed(try testTar(a, entries));
+        try std.testing.expectError(error.UnsafePath, apply(std.testing.allocator, io, root, &r));
+    }
+    try tmp.dir.access(io, "outside/victim", .{});
+    try tmp.dir.access(io, "outside/dir/f", .{});
+    try std.testing.expectError(error.FileNotFound, root.access(io, "copied", .{}));
+    try std.testing.expectError(error.FileNotFound, tmp.dir.access(io, "outside/new", .{}));
+
+    // A hard link to a symlink stays a symlink rather than a copy of what
+    // it points at.
+    var r: Io.Reader = .fixed(try testTar(a, &.{ .{ "ln", "2", try std.fmt.allocPrint(a, "{s}/secret", .{outside}), "" }, .{ "hard", "1", "ln", "" } }));
+    try apply(std.testing.allocator, io, root, &r);
+    const st = try root.statFile(io, "hard", .{ .follow_symlinks = false });
+    try std.testing.expectEqual(Io.File.Kind.sym_link, st.kind);
+}
+
+test "modes lose setuid, setgid and sticky" {
+    if (is_windows) return;
+    var arena_state: std.heap.ArenaAllocator = .init(std.testing.allocator);
+    defer arena_state.deinit();
+    const a = arena_state.allocator();
+    const io = std.testing.io;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var data = try testTar(a, &.{.{ "suid", "0", "", "x" }});
+    _ = std.fmt.bufPrint(data[100..108], "{o:0>7}", .{@as(u32, 0o4755)}) catch unreachable;
+    var r: Io.Reader = .fixed(data);
+    try apply(std.testing.allocator, io, tmp.dir, &r);
+    const st = try tmp.dir.statFile(io, "suid", .{});
+    try std.testing.expectEqual(@as(u32, 0o755), @as(u32, @intCast(st.permissions.toMode() & 0o7777)));
 }

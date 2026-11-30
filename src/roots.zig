@@ -53,12 +53,26 @@ pub fn parseMeta(arena: std.mem.Allocator, text: []const u8) !Meta {
     return std.json.parseFromSliceLeaky(Meta, arena, text, .{ .ignore_unknown_fields = true });
 }
 
+/// Whether `digest` is `sha256:` and 64 lowercase hex digits, the only
+/// form minipg accepts from a registry or names a cache directory after.
+pub fn validDigest(digest: []const u8) bool {
+    const prefix = "sha256:";
+    if (digest.len != prefix.len + 64 or !std.mem.startsWith(u8, digest, prefix)) return false;
+    for (digest[prefix.len..]) |ch| switch (ch) {
+        '0'...'9', 'a'...'f' => {},
+        else => return false,
+    };
+    return true;
+}
+
 /// The cache directory name for a digest: `sha256:abc...` becomes
 /// `sha256-abc...`. A `local` digest (a root made from a local tree) is
-/// named after a hash of the embedded archive instead.
+/// named after a hash of the embedded archive instead. Anything else is
+/// refused, so a digest can't name a path outside the cache.
 pub fn dirName(arena: std.mem.Allocator, digest: []const u8) ![]const u8 {
     if (std.mem.eql(u8, digest, "local"))
         return std.fmt.allocPrint(arena, "local-{x:0>16}", .{std.hash.Wyhash.hash(0, embedded_tar)});
+    if (!validDigest(digest)) return error.BadDigest;
     const out = try arena.dupe(u8, digest);
     for (out) |*ch| if (ch.* == ':') {
         ch.* = '-';
@@ -212,6 +226,14 @@ pub fn forMajor(ctx: anytype, major: u32, want: Want) !Root {
 pub fn forPgdb(ctx: anytype, p: anytype) !Root {
     const major = if (p.config.pg_major != 0) p.config.pg_major else (try embeddedMeta(ctx.arena)).major;
     return forMajor(ctx, major, .{});
+}
+
+test validDigest {
+    try std.testing.expect(validDigest("sha256:" ++ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"));
+    try std.testing.expect(!validDigest("sha256:" ++ "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF"));
+    try std.testing.expect(!validDigest("sha256:../../../x"));
+    try std.testing.expect(!validDigest("../../../x"));
+    try std.testing.expect(!validDigest("sha256:" ++ "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" ++ "/x"));
 }
 
 test versionLess {

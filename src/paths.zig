@@ -126,9 +126,29 @@ pub fn socketPath(arena: std.mem.Allocator, dir: []const u8, name: []const u8, f
 fn makeOwnedPrivateDir(arena: std.mem.Allocator, path: []const u8) !void {
     const z = try arena.dupeSentinel(u8, path, 0);
     _ = std.c.mkdir(z, 0o700);
+    try ownPrivate(z);
+}
+
+/// Checks that `z` is a directory, not a symlink, that this user owns,
+/// and makes it mode 0700. Root may use one it doesn't own (the Linux
+/// build gives its runtime directory to the postgres user).
+fn ownPrivate(z: [:0]const u8) !void {
     const st = try lstatOwner(z);
-    if (st.mode & std.c.S.IFMT != std.c.S.IFDIR or st.uid != std.c.getuid()) return error.AccessDenied;
+    if (st.mode & std.c.S.IFMT != std.c.S.IFDIR) return error.AccessDenied;
+    if (st.uid != std.c.getuid() and std.c.geteuid() != 0) return error.AccessDenied;
     if (st.mode & 0o777 != 0o700 and std.c.chmod(z, 0o700) != 0) return error.AccessDenied;
+}
+
+/// Whether the file at `path` is a regular file this user owns (or, as
+/// root, any regular file): run.json, which says where to connect with
+/// the superuser's password, is trusted only then. Always true on Windows,
+/// where %LOCALAPPDATA% is the user's own.
+pub fn ownedRegular(arena: std.mem.Allocator, path: []const u8) bool {
+    if (sys.is_windows) return true;
+    const z = arena.dupeSentinel(u8, path, 0) catch return false;
+    const st = lstatOwner(z) catch return false;
+    if (st.mode & std.c.S.IFMT != std.c.S.IFREG) return false;
+    return st.uid == std.c.getuid() or std.c.geteuid() == 0;
 }
 
 /// A path's mode and owner, not following a final symlink. statx on
@@ -188,25 +208,43 @@ pub fn makeDirPath(io: std.Io, path: []const u8) !void {
     };
 }
 
-/// Creates `path` and its parents, and makes `path` itself mode 0700.
+/// Creates `path` and its parents, and makes `path` itself a mode 0700
+/// directory this user owns: not a symlink, and not one someone else made
+/// first (runtime directories can be under a shared /tmp).
 pub fn makePrivateDir(io: std.Io, arena: std.mem.Allocator, path: []const u8) !void {
     try makeDirPath(io, path);
-    try chmod(arena, path, 0o700);
+    if (sys.is_windows) return;
+    try ownPrivate(try arena.dupeSentinel(u8, path, 0));
 }
 
 /// Sets a file's mode on POSIX; a no-op on Windows, which has none.
 pub fn chmod(arena: std.mem.Allocator, path: []const u8, mode: u32) !void {
     if (sys.is_windows) return;
-    _ = std.c.chmod(try arena.dupeSentinel(u8, path, 0), @intCast(mode));
+    if (std.c.chmod(try arena.dupeSentinel(u8, path, 0), @intCast(mode)) != 0) return error.AccessDenied;
 }
 
+/// File permissions for `mode` on POSIX; the default on Windows.
+pub fn permissions(mode: u32) std.Io.File.Permissions {
+    return if (sys.is_windows) .default_file else .fromMode(@intCast(mode));
+}
+
+/// Permissions for a file only this user may read: logs, secrets.
+pub const private_file = if (sys.is_windows) std.Io.File.Permissions.default_file else std.Io.File.Permissions.fromMode(0o600);
+
 /// Writes `data` to `path` through a temporary file and a rename, so
-/// readers see the old contents or the new, never part.
+/// readers see the old contents or the new, never part. The temporary file
+/// is created with `mode` and a random name, never readable by others
+/// first, so a secret such as minipg.toml's password isn't exposed.
 pub fn writeAtomic(io: std.Io, arena: std.mem.Allocator, path: []const u8, data: []const u8, mode: u32) !void {
-    const tmp = try std.fmt.allocPrint(arena, "{s}.tmp{d}", .{ path, sys.pid() });
+    var rnd: [8]u8 = undefined;
+    io.random(&rnd);
+    const tmp = try std.fmt.allocPrint(arena, "{s}.tmp-{x}", .{ path, &rnd });
     const cwd = std.Io.Dir.cwd();
-    try cwd.writeFile(io, .{ .sub_path = tmp, .data = data });
-    try chmod(arena, tmp, mode);
+    try cwd.writeFile(io, .{ .sub_path = tmp, .data = data, .flags = .{ .exclusive = true, .permissions = permissions(mode) } });
+    chmod(arena, tmp, mode) catch |err| {
+        cwd.deleteFile(io, tmp) catch {};
+        return err;
+    };
     cwd.rename(tmp, cwd, path, io) catch |err| {
         cwd.deleteFile(io, tmp) catch {};
         return err;

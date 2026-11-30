@@ -43,6 +43,8 @@ pub fn main(init: std.process.Init) !u8 {
         },
         else => {},
     }
+    @import("vm.zig").requestEngine(init.environ_map.get("MINIPG_ENGINE")) catch
+        return fail("MINIPG_ENGINE takes sud or auto");
     const ctx: Ctx = .{
         .gpa = init.gpa,
         .arena = arena,

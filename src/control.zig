@@ -68,6 +68,9 @@ pub fn socketPath(arena: std.mem.Allocator, runtime_dir: []const u8, key: []cons
 
 pub fn readRunInfo(arena: std.mem.Allocator, io: std.Io, runtime_dir: []const u8) !RunInfo {
     const p = try runJsonPath(arena, runtime_dir);
+    // It names the host and port commands log in to as the superuser, so
+    // one someone else wrote is ignored.
+    if (!paths.ownedRegular(arena, p)) return error.FileNotFound;
     const text = try std.Io.Dir.cwd().readFileAlloc(io, p, arena, .limited(64 << 10));
     return std.json.parseFromSliceLeaky(RunInfo, arena, text, .{ .ignore_unknown_fields = true });
 }

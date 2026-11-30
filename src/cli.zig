@@ -42,8 +42,9 @@ pub const usage =
     \\  -h, --help                             this help
     \\
     \\Environment: MINIPG_IDLE (seconds a background server waits without
-    \\clients, default 60), MINIPG_OFFLINE, MINIPG_REGISTRY, and POSTGRES_USER,
-    \\POSTGRES_PASSWORD, POSTGRES_DB as defaults for init.
+    \\clients, default 60), MINIPG_OFFLINE, MINIPG_REGISTRY, MINIPG_ENGINE=sud
+    \\(h9's faster no-hypervisor engine on x86_64 Linux; not a sandbox), and
+    \\POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB as defaults for init.
     \\
 ;
 

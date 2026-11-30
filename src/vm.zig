@@ -58,16 +58,28 @@ pub fn exitCode(status: h9.Status) u8 {
     };
 }
 
-/// The engine machines run on. h9's `auto` falls back to its emulator,
-/// hcpu, where there's no hypervisor, and never picks its sud engine (the
-/// guest on the host CPU in a stub process), which isn't a security
-/// boundary against a hostile guest. minipg runs only the image's own
-/// Postgres binaries, so where there's no hypervisor it asks for sud, which
-/// runs them at native speed, as Linux CI runners and containers need.
+/// Set by MINIPG_ENGINE=sud (main.zig).
+pub var sud_requested = false;
+
+/// The engine machines run on: h9's `auto`, which takes the host's
+/// hypervisor and falls back to its emulator, hcpu, where there's none.
+/// h9's sud engine (the guest on the host CPU in a stub process) runs
+/// Postgres at native speed without a hypervisor, but it isn't a security
+/// boundary: anyone who can run code as the Postgres superuser (COPY ...
+/// TO PROGRAM, say) runs it on the host as the minipg user. So it's only
+/// ever used when asked for, with MINIPG_ENGINE=sud.
 pub fn backend() h9.engine.Choice {
-    if (h9.engine.whyUnavailable(.auto) == null) return .auto;
-    if (h9.engine.Kind.sud.built() and h9.engine.whyUnavailable(.sud) == null) return .sud;
+    if (sud_requested and h9.engine.Kind.sud.built() and h9.engine.whyUnavailable(.sud) == null) return .sud;
     return .auto;
+}
+
+/// What MINIPG_ENGINE asks for: `sud`, or unset (or `auto`) for the default.
+pub fn requestEngine(v: ?[]const u8) error{BadEngine}!void {
+    const e = v orelse return;
+    if (e.len == 0) return;
+    if (std.mem.eql(u8, e, "sud")) {
+        sud_requested = true;
+    } else if (!std.mem.eql(u8, e, "auto")) return error.BadEngine;
 }
 
 /// The host's DNS servers, for a machine's Linux root: h9 writes the
@@ -158,7 +170,10 @@ test parseNameservers {
 }
 
 fn unavailable(err: anyerror) []const u8 {
-    return h9.engine.whyUnavailable(.auto) orelse @errorName(err);
+    const why = h9.engine.whyUnavailable(.auto) orelse return @errorName(err);
+    if (!sud_requested and h9.engine.Kind.sud.built() and h9.engine.whyUnavailable(.sud) == null)
+        return "no usable hypervisor; MINIPG_ENGINE=sud runs Postgres without one, on h9's sud engine, which isn't a sandbox (see minipg's manual)";
+    return why;
 }
 
 /// The Postgres root as the machine's Linux tree, with no 9front root on /.

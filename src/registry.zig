@@ -104,13 +104,23 @@ const Client = struct {
         }
     }
 
+    /// The most a manifest, config or token response may be.
+    const small_limit = 4 << 20;
+
     fn readAll(arena: std.mem.Allocator, r: *https.Response) ![]const u8 {
-        var out: Io.Writer.Allocating = .init(arena);
-        _ = r.body.streamRemaining(&out.writer) catch |err| switch (err) {
+        return r.body.allocRemaining(arena, .limited(small_limit)) catch |err| switch (err) {
             error.ReadFailed => return r.bodyErr(),
+            error.StreamTooLong => return error.RegistryError,
             else => |e| return e,
         };
-        return out.written();
+    }
+
+    /// GETs a document by its digest and checks that it hashes to it.
+    fn getVerified(c: *Client, path_prefix: []const u8, digest: []const u8, accept: []const u8) ![]const u8 {
+        if (!roots.validDigest(digest)) return error.BadDigest;
+        const doc = try c.getSmall(try std.fmt.allocPrint(c.ctx.arena, "{s}/{s}", .{ path_prefix, digest }), accept);
+        if (!matches(doc, digest)) return error.DigestMismatch;
+        return doc;
     }
 
     /// Bearer realm="...",service="...",scope="..." → an anonymous token.
@@ -137,19 +147,56 @@ const Client = struct {
         c.token = parsed.token orelse parsed.access_token orelse return error.Unauthorized;
     }
 
-    /// Streams a blob through gzip into the layer applier.
+    /// Streams a blob through gzip into the layer applier, hashing it on
+    /// the way. The layer lands in the pull's temporary directory, which a
+    /// digest mismatch (or any error) deletes, so a tampered layer never
+    /// reaches the cache.
     fn applyLayer(c: *Client, digest: []const u8, dest: Io.Dir) !void {
+        if (!roots.validDigest(digest)) return error.BadDigest;
         const r = try c.open(try c.url(try std.fmt.allocPrint(c.ctx.arena, "blobs/{s}", .{digest})), null);
         defer r.deinit(c.ctx.io);
         if (r.head.status != .ok) return error.RegistryError;
+        var hbuf: [64 << 10]u8 = undefined;
+        var hashed = r.body.hashed(Sha256.init(.{}), &hbuf);
         var zbuf: [std.compress.flate.max_window_len]u8 = undefined;
-        var gz: std.compress.flate.Decompress = .init(r.body, .gzip, &zbuf);
+        var gz: std.compress.flate.Decompress = .init(&hashed.reader, .gzip, &zbuf);
         layer.apply(c.ctx.gpa, c.ctx.io, dest, &gz.reader) catch |err| switch (err) {
             error.ReadFailed => return if (gz.err) |e| e else r.bodyErr(),
             else => |e| return e,
         };
+        // The tar ends before the blob does (its padding, gzip's trailer):
+        // hash the rest too.
+        _ = gz.reader.discardRemaining() catch |err| switch (err) {
+            error.ReadFailed => return if (gz.err) |e| e else r.bodyErr(),
+            else => |e| return e,
+        };
+        _ = hashed.reader.discardRemaining() catch |err| switch (err) {
+            error.ReadFailed => return r.bodyErr(),
+            else => |e| return e,
+        };
+        var h: [32]u8 = undefined;
+        hashed.hasher.final(&h);
+        if (!std.mem.eql(u8, &h, &(hexDigest(digest) orelse return error.BadDigest))) return error.DigestMismatch;
     }
 };
+
+const Sha256 = std.crypto.hash.sha2.Sha256;
+
+/// The 32 bytes a valid `sha256:<hex>` digest names.
+fn hexDigest(digest: []const u8) ?[32]u8 {
+    if (!roots.validDigest(digest)) return null;
+    var out: [32]u8 = undefined;
+    _ = std.fmt.hexToBytes(&out, digest["sha256:".len..]) catch return null;
+    return out;
+}
+
+/// Whether `data` hashes to `digest`.
+fn matches(data: []const u8, digest: []const u8) bool {
+    const want = hexDigest(digest) orelse return false;
+    var h: [32]u8 = undefined;
+    Sha256.hash(data, &h, .{});
+    return std.mem.eql(u8, &h, &want);
+}
 
 const Descriptor = struct { digest: []const u8, mediaType: []const u8 = "", platform: ?struct { os: []const u8 = "", architecture: []const u8 = "" } = null };
 const Manifest = struct {
@@ -167,6 +214,9 @@ pub fn describe(err: anyerror) []const u8 {
         error.Unauthorized => "the registry refused anonymous access",
         error.NoPlatform => "the image has no build for this arch",
         error.ProxyRefused, error.ProxyError => "the HTTPS proxy refused the connection",
+        error.DigestMismatch => "a download didn't match its digest (a corrupt transfer, or a registry or proxy serving something else)",
+        error.BadDigest => "the registry named a malformed digest",
+        error.UnsafePath => "a layer names a path outside the root (refused)",
         else => @errorName(err),
     };
 }
@@ -195,11 +245,11 @@ pub fn pull(ctx: Ctx, major: u32) !roots.Root {
             ctx.warn("{s}/{s}:{s} has no linux/{s} image", .{ src.host, src.repo, tag, roots.host_arch });
             return error.NoPlatform;
         }
-        doc = try c.getSmall(try std.fmt.allocPrint(arena, "manifests/{s}", .{digest}), accept_manifest);
+        doc = try c.getVerified("manifests", digest, accept_manifest);
         m = try std.json.parseFromSliceLeaky(Manifest, arena, doc, .{ .ignore_unknown_fields = true });
     } else {
         var h: [32]u8 = undefined;
-        std.crypto.hash.sha2.Sha256.hash(doc, &h, .{});
+        Sha256.hash(doc, &h, .{});
         digest = try std.fmt.allocPrint(arena, "sha256:{x}", .{&h});
     }
     const name = try roots.dirName(arena, digest);
@@ -209,7 +259,7 @@ pub fn pull(ctx: Ctx, major: u32) !roots.Root {
     if (roots.cached(ctx, name)) |r| return r;
 
     const cfg_desc = m.config orelse return error.RegistryError;
-    const cfg_doc = try c.getSmall(try std.fmt.allocPrint(arena, "blobs/{s}", .{cfg_desc.digest}), "*/*");
+    const cfg_doc = try c.getVerified("blobs", cfg_desc.digest, "*/*");
     const cfg = try std.json.parseFromSliceLeaky(Config, arena, cfg_doc, .{ .ignore_unknown_fields = true });
     const env = cfg.config.Env orelse &.{};
     var version: []const u8 = "";

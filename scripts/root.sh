@@ -38,6 +38,19 @@ registry() {
 		"https://registry-1.docker.io/v2/$repo/$1"
 }
 
+# sha256 of a file, with either tool.
+sha256() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1") | cut -d' ' -f1; }
+# fetch_verified PATH DIGEST ACCEPT OUT: GET PATH/DIGEST into OUT, and fail
+# unless it hashes to DIGEST, so a registry, mirror or proxy can't swap in
+# another image.
+fetch_verified() {
+	case $2 in sha256:*) ;; *) die "malformed digest: $2" ;; esac
+	hex=${2#sha256:}
+	[ ${#hex} -eq 64 ] && [ -z "$(printf %s "$hex" | tr -d 0-9a-f)" ] || die "malformed digest: $2"
+	registry "$1/$2" "$3" >"$4"
+	[ "$(sha256 "$4")" = "$hex" ] || die "$1/$2 doesn't match its digest"
+}
+
 index='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json'
 single='application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
 registry "manifests/$tag" "$index,$single" >"$work/m.json"
@@ -45,12 +58,12 @@ if jq -e 'has("manifests")' "$work/m.json" >/dev/null; then
 	d=$(jq -r --arg a "$ARCH" \
 		'[.manifests[] | select(.platform.os == "linux" and .platform.architecture == $a)][0].digest' "$work/m.json")
 	[ "$d" != null ] || die "$REF has no linux/$ARCH image"
-	registry "manifests/$d" "$single" >"$work/m.json"
+	fetch_verified manifests "$d" "$single" "$work/m.json"
 	digest=$d
 else
-	digest=sha256:$( (sha256sum "$work/m.json" 2>/dev/null || shasum -a 256 "$work/m.json") | cut -d' ' -f1)
+	digest=sha256:$(sha256 "$work/m.json")
 fi
-registry "blobs/$(jq -r .config.digest "$work/m.json")" >"$work/config.json"
+fetch_verified blobs "$(jq -r .config.digest "$work/m.json")" '*/*' "$work/config.json"
 jq '.config.Env // []' "$work/config.json" >"$work/env.json"
 
 # Apply each layer in order, honoring whiteouts.
@@ -58,7 +71,9 @@ for layer in $(jq -r '.layers[].digest' "$work/m.json"); do
 	echo "root.sh: $repo $layer" >&2
 	l=$work/layer
 	rm -rf "$l" && mkdir -p "$l"
-	registry "blobs/$layer" | tar -xzf - -C "$l"
+	fetch_verified blobs "$layer" '*/*' "$work/layer.tgz"
+	tar -xzf "$work/layer.tgz" -C "$l"
+	rm -f "$work/layer.tgz"
 	find "$l" -name .wh..wh..opq | while IFS= read -r f; do
 		dir=$root${f#"$l"}
 		find "${dir%/*}" -mindepth 1 -maxdepth 1 -exec rm -rf {} + 2>/dev/null || true
