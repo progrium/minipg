@@ -117,10 +117,9 @@ minipg run test.pgdb -- go test ./...
 
 ## Building
 
-Requires [Zig 0.17.1](https://ziglang.org/download/), and for the root `curl`, `jq`, `tar`, and `xz`. hyper9 is a git submodule, since it can't be fetched as a Zig package yet:
+Requires [Zig 0.17.1](https://ziglang.org/download/), and for the root `curl`, `jq`, `tar`, and `xz`. hyper9 is a git submodule, since it can't be fetched as a Zig package yet. `make build`, `make test` and `make dist` check it out at the pinned commit, and stop if it's at another commit or has local changes (`SUBMODULES=any` builds it as it is, for working on hyper9 in place):
 
 ```sh
-git submodule update --init
 make build                       # pulls the root for this host's arch, builds ./minipg
 make build OS=linux ARCH=arm64   # cross-compile (OS: linux, macos, windows; ARCH: amd64, arm64)
 make build OS=windows ARCH=amd64 # ./minipg.exe

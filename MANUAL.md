@@ -699,10 +699,9 @@ A short tour, for the curious. The README's "How it works" section and the sourc
 
 ## Appendix B: Building from source
 
-Building needs [Zig 0.17.1](https://ziglang.org/download/), and `curl`, `jq`, `tar`, and `xz` to pull the root. hyper9 is a git submodule:
+Building needs [Zig 0.17.1](https://ziglang.org/download/), and `curl`, `jq`, `tar`, and `xz` to pull the root. hyper9 is a git submodule. `make build`, `make test` and `make dist` check it out at the pinned commit, and stop if it's at another commit or has local changes (`SUBMODULES=any` builds it as it is, for working on hyper9 in place):
 
 ```sh
-git submodule update --init
 make build                       # pulls the root for this host's arch, builds ./minipg
 make build OS=linux ARCH=arm64   # cross-compile (OS: linux, macos, windows; ARCH: amd64, arm64)
 make build OS=windows ARCH=amd64 # ./minipg.exe

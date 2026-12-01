@@ -30,7 +30,7 @@ zig_target		= $(ZIG_ARCH_$(2))-$(zig_os_$(1))
 
 ## Build ./minipg for OS (linux, macos, windows) and ARCH (amd64, arm64;
 ## Windows is amd64 only)
-build: assets/root-$(ARCH).tar.xz
+build: submodules assets/root-$(ARCH).tar.xz
 	zig build -Doptimize=$(OPTIMIZE) -Dtarget=$(call zig_target,$(OS),$(ARCH)) -Dversion=$(VERSION) \
 		$(if $(SIGN_IDENTITY),-Dsign-identity="$(SIGN_IDENTITY)") -p .zig-out/$(OS)_$(ARCH)
 	cp .zig-out/$(OS)_$(ARCH)/bin/$(NAME)$(call exe,$(OS)) $(OUT)
@@ -44,7 +44,7 @@ assets/root-%.tar.xz:
 	PG_MAJOR=$(PG_MAJOR) scripts/root.sh $* $@
 
 ## Run the unit tests
-test: assets/root-$(ARCH).tar.xz
+test: submodules assets/root-$(ARCH).tar.xz
 	zig build test -Dtarget=$(call zig_target,$(OS),$(ARCH))
 .PHONY: test
 
@@ -73,20 +73,36 @@ clean:
 .PHONY: clean
 
 ## Build distribution zips (dist/minipg_VERSION_OS_ARCH.zip)
-dist: check-submodules $(foreach t,$(DIST_TARGETS),$(DIST_DIR)/$(NAME)_$(VERSION)_$(t).zip)
+dist: submodules $(foreach t,$(DIST_TARGETS),$(DIST_DIR)/$(NAME)_$(VERSION)_$(t).zip)
 .PHONY: dist
 
-# A release builds deps/hyper9 as it's checked out, so a checkout that isn't
-# the commit this tree pins ships a different h9 than CI tested. v0.3's
-# Windows zip was built that way, without hyper9's owner-only file modes,
-# and initdb failed on every Windows host (#15).
-check-submodules:
-	@bad=$$(git submodule status --recursive | grep -v '^ '); \
-	if [ -n "$$bad" ]; then \
-		echo "submodules don't match this commit (git submodule update --init --recursive):" >&2; \
-		echo "$$bad" >&2; exit 1; \
+# A build uses deps/hyper9 as it's checked out, so a checkout that isn't the
+# commit this tree pins builds a different h9 than CI tested. v0.3's Windows
+# zip was built that way, without hyper9's owner-only file modes, and initdb
+# failed on every Windows host (#15). So build, test and dist check out a
+# submodule that's missing, and refuse one at another commit or with
+# uncommitted changes. SUBMODULES=any skips the check, for working on
+# hyper9 in place; dist ignores it.
+SUBMODULES		?= pinned
+
+## Check out the submodules at the commits this tree pins (run by build, test and dist)
+submodules:
+	@if [ ! -e .git ]; then exit 0; fi; \
+	if [ "$(SUBMODULES)" = any ] && [ "$(filter dist,$(MAKECMDGOALS))" = "" ]; then exit 0; fi; \
+	if git submodule status --recursive | grep -q '^-'; then \
+		echo "checking out submodules"; \
+		git submodule update --init --recursive || exit 1; \
+	fi; \
+	bad=$$(git submodule status --recursive | grep -v '^ '); \
+	dirty=$$(git submodule foreach --quiet --recursive 'git status --porcelain --untracked-files=no | sed "s|^|$$displaypath: |"'); \
+	if [ -n "$$bad$$dirty" ]; then \
+		echo "a submodule isn't at the commit this tree pins:" >&2; \
+		[ -z "$$bad" ] || echo "$$bad" >&2; \
+		[ -z "$$dirty" ] || echo "$$dirty" >&2; \
+		echo "run git submodule update --init --recursive, or SUBMODULES=any to build it as it is" >&2; \
+		exit 1; \
 	fi
-.PHONY: check-submodules
+.PHONY: submodules
 
 $(DIST_DIR)/$(NAME)_$(VERSION)_%.zip:
 	mkdir -p $(DIST_DIR)/$*
