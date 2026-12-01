@@ -20,6 +20,10 @@ repo=${REF%:*} tag=${REF##*:}
 
 die() { echo "root.sh: $*" >&2; exit 1; }
 for c in curl jq tar xz; do command -v $c >/dev/null || die "needs $c"; done
+# A native jq.exe under Git Bash or MSYS2 ends lines with CRLF, and the CR
+# stays on every value: a digest then fails the check below (#15). -b
+# (jq 1.6+) keeps LF; elsewhere it changes nothing.
+jq() { command jq -b "$@"; }
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
