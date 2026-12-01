@@ -217,10 +217,9 @@ func TestFetch(t *testing.T) {
 		t.Skip("MINIPG_E2E_NET=1 runs it (downloads from Docker Hub)")
 	}
 	e := newEnv(t)
-	// Its own cache, so prune doesn't touch the shared one.
-	cache := e.path("cache")
-	os.MkdirAll(cache, 0o700)
-	e.vars = append(e.vars, "XDG_CACHE_HOME="+cache)
+	// Its own root cache, on every OS, so prune doesn't touch the shared
+	// one and Postgres 17 isn't there before the fetch.
+	roots := e.ownRoots()
 	if _, errs, code := e.runWith("", []string{"MINIPG_OFFLINE=1"}, "init", "off.pgdb", "--pg", "17"); code == 0 || !strings.Contains(errs, "offline") {
 		t.Errorf("offline init: exit %d %q", code, errs)
 	}
@@ -240,12 +239,18 @@ func TestFetch(t *testing.T) {
 	if out := e.must("versions"); strings.Contains(out, "cached") {
 		t.Errorf("versions after prune: %q", out)
 	}
-	// Opening it again downloads the root on demand.
+	if matches, _ := filepath.Glob(filepath.Join(roots, "sha256-*.json")); len(matches) != 0 {
+		t.Errorf("roots after prune: %v", matches)
+	}
+	// Opening it again downloads the root on demand. Only 17's: the
+	// embedded root is another major, and nothing here unpacks it.
 	if got := e.query("p17.pgdb", "select 1"); got != "1" {
 		t.Errorf("query after prune: %q", got)
 	}
-	matches, _ := filepath.Glob(filepath.Join(cache, "minipg", "roots", "sha256-*.json"))
-	if len(matches) < 2 {
+	if out := e.must("versions"); !strings.Contains(out, "cached    17.") {
+		t.Errorf("versions after reopening: %q", out)
+	}
+	if matches, _ := filepath.Glob(filepath.Join(roots, "sha256-*.json")); len(matches) != 1 {
 		t.Errorf("roots after reopening: %v", matches)
 	}
 }

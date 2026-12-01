@@ -116,6 +116,36 @@ func (e *env) shareRoots(link, cache string) {
 	}
 }
 
+// ownRoots gives the test an empty root cache of its own in place of the
+// shared one, for a test that prunes it or needs a root to be missing, and
+// returns its directory. On macOS and Windows, minipg's root cache is a
+// link to the shared one (shareRoots), so the link is removed, not what
+// it points to.
+func (e *env) ownRoots() string {
+	cache := e.path("own-cache")
+	e.vars = append(e.vars, "XDG_CACHE_HOME="+cache)
+	roots := filepath.Join(cache, "minipg", "roots")
+	switch runtime.GOOS {
+	case "darwin":
+		roots = filepath.Join(e.dir, "home", "Library", "Caches", "minipg", "roots")
+	case "windows":
+		roots = filepath.Join(e.dir, "local", "minipg", "roots")
+	}
+	if fi, err := os.Lstat(roots); err == nil && fi.Mode().Type() != os.ModeDir {
+		// A symlink or junction: Remove takes the link itself.
+		if err := os.Remove(roots); err != nil {
+			e.t.Fatalf("unlinking the shared root cache: %v", err)
+		}
+	}
+	if err := os.MkdirAll(roots, 0o700); err != nil {
+		e.t.Fatal(err)
+	}
+	if fi, err := os.Lstat(roots); err != nil || fi.Mode().Type() != os.ModeDir {
+		e.t.Fatalf("%s isn't a directory of the test's own", roots)
+	}
+	return roots
+}
+
 // runtimeDir is the parent of minipg's per-.pgdb runtime directories, as
 // paths.zig picks it. On macOS it's per user, not per test: $TMPDIR is left
 // alone, as it is for real users.

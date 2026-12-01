@@ -73,6 +73,15 @@ pub fn backend() h9.engine.Choice {
     return .auto;
 }
 
+/// Why MINIPG_ENGINE=sud was asked for but won't be used, so `backend`
+/// picks the default engine instead; null when it wasn't asked for or
+/// will be used.
+pub fn sudIgnored() ?[]const u8 {
+    if (!sud_requested) return null;
+    if (!h9.engine.Kind.sud.built()) return "h9's sud engine runs on Linux x86_64 hosts only";
+    return h9.engine.whyUnavailable(.sud);
+}
+
 /// What MINIPG_ENGINE asks for: `sud`, or unset (or `auto`) for the default.
 pub fn requestEngine(v: ?[]const u8) error{BadEngine}!void {
     const e = v orelse return;

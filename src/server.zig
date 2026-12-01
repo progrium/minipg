@@ -140,6 +140,8 @@ pub fn serve(ctx: Ctx, p: Pgdb, opts: Options) !u8 {
 
     if (!native and vm.backend() == .sud)
         log.note("warning: MINIPG_ENGINE=sud runs Postgres on h9's sud engine, which isn't a sandbox: code run as the Postgres superuser runs on this host as you", .{});
+    if (!native) if (vm.sudIgnored()) |why|
+        log.note("warning: MINIPG_ENGINE=sud is ignored ({s}); Postgres runs on the default engine", .{why});
     if (!socket_only and !net.isLoopback(opts.listen))
         log.note("warning: listening on {s} without TLS; connections, passwords aside (SCRAM), cross the network in the clear", .{opts.listen});
     if (!std.mem.eql(u8, p.config.pg_arch, roots.host_arch) and p.config.pg_arch.len > 0)
