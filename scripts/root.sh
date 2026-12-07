@@ -19,6 +19,14 @@ REF=${IMAGE:-library/postgres:${PG_MAJOR:-18}-alpine}
 repo=${REF%:*} tag=${REF##*:}
 
 die() { echo "root.sh: $*" >&2; exit 1; }
+# The root is built by unpacking the image's layers into a directory and
+# packing it again, which needs a Unix file system: under Git Bash, MSYS2 or
+# Cygwin on NTFS, symlinks can't be made (busybox is all symlinks) and ELF
+# binaries lose their execute bits (#15).
+case $(uname -s) in
+MINGW* | MSYS* | CYGWIN*)
+	die "can't build the root on Windows' file system: run make in WSL, or copy assets/root-$ARCH.tar.xz and .json from a Linux or macOS build (the root is the same for every host OS)" ;;
+esac
 for c in curl jq tar xz; do command -v $c >/dev/null || die "needs $c"; done
 # A native jq.exe under Git Bash or MSYS2 ends lines with CRLF, and the CR
 # stays on every value: a digest then fails the check below (#15). -b

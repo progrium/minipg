@@ -138,7 +138,7 @@ make dist VERSION=v0.4 SIGN_IDENTITY="Developer ID Application: Name (TEAMID)" N
 
 `SIGN_IDENTITY` also turns on the hardened runtime and a secure timestamp, which notarization requires. A bare binary can't have a notarization ticket stapled to it, so Gatekeeper checks it online the first time it runs.
 
-[scripts/root.sh](scripts/root.sh) pulls the image from Docker Hub's registry, drops what a server doesn't need (LLVM for JIT, headers, docs), and records the image's digest, version, and ENV beside the tarball. JIT is therefore unavailable, and minipg sets `jit=off`. macOS builds have to be made on a Mac (for the SDK's Hypervisor framework). Windows builds cross-compile from anywhere; on Windows itself, run root.sh from Git Bash or MSYS2.
+[scripts/root.sh](scripts/root.sh) pulls the image from Docker Hub's registry, drops what a server doesn't need (LLVM for JIT, headers, docs), and records the image's digest, version, and ENV beside the tarball. JIT is therefore unavailable, and minipg sets `jit=off`. macOS builds have to be made on a Mac (for the SDK's Hypervisor framework). Windows builds cross-compile from anywhere. On Windows itself, build in WSL: root.sh can't build the root on NTFS, where symlinks and execute bits don't survive. Or copy `assets/root-amd64.tar.xz` and its `.json` from a Linux or macOS build, since the root is the same for every host OS, and run `make build` from Git Bash or MSYS2.
 
 ## Testing
 

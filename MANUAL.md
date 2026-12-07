@@ -711,7 +711,7 @@ make e2e                         # end-to-end tests against ./minipg
 make stress                      # the stress suite (slow; STRESS_ROUNDS, STRESS_SOAK)
 ```
 
-macOS builds have to be made on a Mac, for the SDK's Hypervisor framework. Windows builds cross-compile from Linux or macOS, and build on Windows too, with root.sh run from Git Bash or MSYS2. See the README's [Building](README.md#building) section for more.
+macOS builds have to be made on a Mac, for the SDK's Hypervisor framework. Windows builds cross-compile from Linux or macOS. On Windows itself, build in WSL, or copy `assets/root-amd64.tar.xz` and its `.json` from a Linux or macOS build and run `make build` from Git Bash or MSYS2: root.sh can't build the root on NTFS. See the README's [Building](README.md#building) section for more.
 
 ## Appendix C: Roadmap
 
