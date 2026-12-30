@@ -118,13 +118,18 @@ pub fn init(ctx: Ctx, args: cli.Args) !u8 {
 pub fn serve(ctx: Ctx, args: cli.Args) !u8 {
     const path = args.pgdb() orelse return usageError(ctx, "serve needs a .pgdb path", .{});
     const p = openPgdb(ctx, path) orelse return 1;
-    var opts: server.Options = .{
-        .listen = args.flag(&.{"listen"}) orelse if (native and !net.tcpAvailable()) "none" else "127.0.0.1",
-        .log_file = args.flag(&.{"log"}),
-        .trust = args.has(&.{"trust"}),
-        .foreground = !args.has(&.{"background"}),
-        .postgres_args = args.rest,
-    };
+    var opts: server.Options = .{ .foreground = !args.has(&.{"background"}) };
+    if (try serverOptions(ctx, args, &opts)) |code| return code;
+    return server.serve(ctx, p, opts);
+}
+
+/// Reads `serve`'s and `start`'s server flags into `opts`, or returns the
+/// exit code for flags that are wrong.
+fn serverOptions(ctx: Ctx, args: cli.Args, opts: *server.Options) !?u8 {
+    opts.listen = args.flag(&.{"listen"}) orelse if (native and !net.tcpAvailable()) "none" else "127.0.0.1";
+    opts.log_file = args.flag(&.{"log"});
+    opts.trust = args.has(&.{"trust"});
+    opts.postgres_args = args.rest;
     if (args.flag(&.{ "p", "port" })) |v| opts.port = std.fmt.parseInt(u16, v, 10) catch return usageError(ctx, "-p takes a port number", .{});
     if (args.flag(&.{"idle"})) |v| opts.idle_timeout = std.fmt.parseInt(i64, v, 10) catch return usageError(ctx, "--idle takes seconds", .{});
     if (net.socketOnly(opts.listen) and !native)
@@ -132,7 +137,49 @@ pub fn serve(ctx: Ctx, args: cli.Args) !u8 {
     if (opts.trust and !net.socketOnly(opts.listen) and !net.isLoopback(opts.listen))
         return ctx.fail("--trust lets anyone who can reach the port in without a password, so it only works with a loopback --listen", .{});
     if (opts.log_file) |l| opts.log_file = try pgdb_mod.absolute(ctx.arena, ctx.io, l);
-    return server.serve(ctx, p, opts);
+    return null;
+}
+
+/// `start`: a background server that runs until `minipg stop` (or for
+/// `--idle` seconds without clients), and the URL to reach it.
+pub fn start(ctx: Ctx, args: cli.Args) !u8 {
+    const path = args.pgdb() orelse return usageError(ctx, "start needs a .pgdb path", .{});
+    var opts: server.Options = .{ .foreground = false };
+    if (try serverOptions(ctx, args, &opts)) |code| return code;
+    const p = openOrCreate(ctx, args, path) orelse return 1;
+    _ = roots.forPgdb(ctx, p) catch |err| switch (err) {
+        error.NoRoot => return 1,
+        else => return err,
+    };
+    const running = try client.find(ctx, p);
+    // The flags `serve --background` takes, for the server this starts.
+    var serve_args: std.ArrayList([]const u8) = .empty;
+    if (args.flag(&.{"listen"})) |v| try serve_args.append(ctx.arena, try std.fmt.allocPrint(ctx.arena, "--listen={s}", .{v}));
+    if (opts.port) |v| try serve_args.append(ctx.arena, try std.fmt.allocPrint(ctx.arena, "--port={d}", .{v}));
+    if (opts.log_file) |v| try serve_args.append(ctx.arena, try std.fmt.allocPrint(ctx.arena, "--log={s}", .{v}));
+    if (opts.trust) try serve_args.append(ctx.arena, "--trust");
+    if (opts.postgres_args.len > 0) {
+        try serve_args.append(ctx.arena, "--");
+        try serve_args.appendSlice(ctx.arena, opts.postgres_args);
+    }
+    const r = client.ensure(ctx, p, .{ .idle_timeout = opts.idle_timeout, .serve_args = serve_args.items }) catch |err| switch (err) {
+        error.ServerFailed => return 1,
+        else => return ctx.fail("starting the server for {s}: {t}", .{ path, err }),
+    };
+    if (running != null and r.child == null) {
+        // Already running, perhaps as another command's background server
+        // with an idle timeout: keep it, unless --idle asks for one.
+        if (serve_args.items.len > 0) ctx.warn("a server is already running for {s}; its settings are unchanged", .{path});
+        if (opts.idle_timeout == 0) client.keep(ctx, r) catch |err| switch (err) {
+            error.Refused => ctx.warn("it will still stop after its idle timeout; stop and start it to keep it running", .{}),
+            else => return ctx.fail("asking the server: {t}", .{err}),
+        };
+    }
+    var buf: [512]u8 = undefined;
+    var out = ctx.stdout(&buf);
+    try out.interface.print("{s}\n", .{try connFor(args, p, r).url(ctx.arena)});
+    try out.interface.flush();
+    return 0;
 }
 
 pub fn stop(ctx: Ctx, args: cli.Args) !u8 {
@@ -188,7 +235,7 @@ pub fn status(ctx: Ctx, args: cli.Args) !u8 {
     try w.print("  pid       {d}\n", .{st.pid});
     if (st.clients >= 0) try w.print("  clients   {d}\n", .{st.clients});
     try w.print("  uptime    {d}s\n", .{now - st.started});
-    if (st.idle_timeout > 0) try w.print("  idle stop after {d}s without clients\n", .{st.idle_timeout}) else try w.print("  idle stop never (foreground)\n", .{});
+    if (st.idle_timeout > 0) try w.print("  idle stop after {d}s without clients\n", .{st.idle_timeout}) else try w.print("  idle stop never\n", .{});
     try w.print("  minipg    {s}\n", .{st.version});
     return 0;
 }

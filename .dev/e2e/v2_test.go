@@ -290,3 +290,53 @@ func TestLinkedRootCache(t *testing.T) {
 		t.Errorf("query: %q", got)
 	}
 }
+
+func TestStart(t *testing.T) {
+	e := newEnv(t)
+	// A missing .pgdb is created, and start prints the URL once it's ready.
+	out, errs, code := e.runWith("", []string{"MINIPG_IDLE=1"}, "start", "app.pgdb")
+	if code != 0 {
+		t.Fatalf("start: exit %d: %s", code, errs)
+	}
+	if got, want := strings.TrimSpace(out), e.url("app.pgdb"); got != want {
+		t.Errorf("start printed %q, want %q", got, want)
+	}
+	// No idle timeout, whatever MINIPG_IDLE says.
+	time.Sleep(4 * time.Second)
+	if !e.status("app.pgdb").running {
+		t.Fatal("start's server stopped on its own")
+	}
+	if got := e.query("app.pgdb", "select 1"); got != "1" {
+		t.Errorf("query: %q", got)
+	}
+	// Again: it's already running, and that's fine.
+	if _, errs, code := e.run("start", "app.pgdb"); code != 0 {
+		t.Errorf("second start: exit %d: %s", code, errs)
+	}
+	e.must("stop", "app.pgdb")
+
+	// A background server another command started is kept running.
+	if _, errs, code := e.runWith("", []string{"MINIPG_IDLE=2"}, "app.pgdb", "select 1"); code != 0 {
+		t.Fatalf("query: %s", errs)
+	}
+	e.must("start", "app.pgdb")
+	time.Sleep(5 * time.Second)
+	if !e.status("app.pgdb").running {
+		t.Fatal("start didn't keep a running background server")
+	}
+	e.must("stop", "app.pgdb")
+
+	// serve's flags, and --idle.
+	out = e.must("start", "app.pgdb", "--idle", "2", "-d", "postgres", "--", "-c", "work_mem=77MB")
+	if !strings.HasSuffix(strings.TrimSpace(out), "/postgres") {
+		t.Errorf("start -d postgres printed %q", out)
+	}
+	if got := e.query("app.pgdb", "show work_mem"); got != "77MB" {
+		t.Errorf("work_mem: %q", got)
+	}
+	waitFor(t, "start --idle's server to stop", 30*time.Second, func() bool { return !e.status("app.pgdb").running })
+
+	if _, _, code := e.run("start"); code != 2 {
+		t.Errorf("start with no .pgdb: exit %d, want 2", code)
+	}
+}

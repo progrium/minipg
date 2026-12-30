@@ -133,7 +133,7 @@ Exactly one process runs Postgres for a given `.pgdb`. That process is the **ser
 
 Commands never host Postgres themselves. When a command needs Postgres, it looks for a running server. If there isn't one, it starts a **background server** and waits for it to be ready. Back-to-back commands share that server, and so do commands running at the same time. The server counts client connections, and after `MINIPG_IDLE` seconds (default 60) with none, it shuts down cleanly.
 
-`minipg serve` runs a server in the foreground instead, with its log on your terminal and no idle timeout. Use it when you want a server's lifetime under your control: in development, under a process supervisor, or in a container. See [Running a server explicitly](#6-running-a-server-explicitly).
+`minipg serve` runs a server in the foreground instead, with its log on your terminal and no idle timeout. Use it when you want a server's lifetime under your control: in development, under a process supervisor, or in a container. `minipg start` starts the same kind of server in the background and returns, and it runs until `minipg stop`. See [Running a server explicitly](#6-running-a-server-explicitly).
 
 **Ports.** `init` picks a free port and stores it in `minipg.toml` as the preferred port. Each time a server starts, it uses that port if it's free, or else picks another free one and logs `port N is taken; using M instead`. So a URL you saved usually keeps working, and `minipg url` always reports the port actually in use.
 
@@ -313,6 +313,19 @@ minipg serve app.pgdb [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle S
 
 **Stopping.** Ctrl-C, SIGTERM, and `minipg stop` all ask Postgres for a fast shutdown (on Windows: Ctrl-C, Ctrl-Break, closing the console, logging off, and shutting down): open transactions are rolled back, clients are disconnected, and Postgres writes a checkpoint before exiting. A second Ctrl-C, or 30 seconds without an exit, tears the machine down at once; Postgres then recovers from its write-ahead log (WAL) on the next start, with no committed data lost.
 
+**In the background.** `start` takes the same flags as `serve`, starts the server in the background, and returns once Postgres is ready, printing its URL as `url` does (`-d DB` picks the database). The server has no idle timeout unless you give it `--idle`, so it runs until `minipg stop`. That suits scripts with separate setup and teardown steps:
+
+```json
+{
+  "scripts": {
+    "db:up": "minipg start local/app.pgdb",
+    "db:down": "minipg stop local/app.pgdb"
+  }
+}
+```
+
+`start` creates a missing `.pgdb`. If a server is already running, `start` leaves its settings alone, says so if you gave any, and turns its idle timeout off, so a background server another command started keeps running too. So `start` is safe to run twice. When one command runs for as long as the server should, `run --stop` is the better fit: it stops the server even when the command fails or is interrupted, where a teardown step might not run (npm, for one, skips `poststart` when `start` fails).
+
 **Under a supervisor.** `serve` is a normal foreground process, which suits systemd, launchd, a Procfile, or a container's entrypoint. A systemd unit can be as small as this:
 
 ```ini
@@ -426,6 +439,15 @@ minipg run test.pgdb -- go test ./...
 
 `run` holds the server open for the whole command and passes its exit code through, so the job fails when the tests do.
 
+Where one command can't wrap the others, such as separate CI steps or a test runner's setup and teardown hooks, start the server in one step and stop it in another:
+
+```sh
+minipg start test.pgdb       # returns once Postgres is ready, and prints its URL
+npm run migrate
+npm test
+minipg stop test.pgdb
+```
+
 The first command unpacks the root into `~/.cache/minipg` (on Linux). Cache that directory between runs to skip the unpack. In GitHub Actions:
 
 ```yaml
@@ -448,7 +470,7 @@ CMD ["minipg", "run", "/data/app.pgdb", "--", "/app/server"]
 Tips for test suites:
 
 - Use one `.pgdb` per run, and delete it afterward. `init` takes about 4 seconds; creating a database inside an existing `.pgdb` with `minipg create` is faster for per-test isolation.
-- `MINIPG_IDLE` controls how long a background server lingers. A short value (such as 5) frees memory sooner in jobs that run many short commands. A long one avoids restarts between steps.
+- `MINIPG_IDLE` controls how long a background server lingers (not one from `start`, which runs until it's stopped). A short value (such as 5) frees memory sooner in jobs that run many short commands. A long one avoids restarts between steps.
 - Connection setup is slower than native Postgres; see [Performance](#10-performance). A connection pool in your test harness helps more than anything else.
 
 ## 10. Performance
@@ -538,6 +560,10 @@ Creates a `.pgdb` and initializes its cluster, then prints `created <path> (Post
 
 Runs the server in the foreground. See [Running a server explicitly](#6-running-a-server-explicitly).
 
+#### `start <pgdb> [-d DB] [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle SECONDS] [-- postgres args]`
+
+Starts a server in the background, with no idle timeout unless `--idle` gives one, and prints its URL once it's ready. A server already running is kept running, with its settings unchanged. See [In the background](#6-running-a-server-explicitly). **Creates.**
+
 #### `stop <pgdb>`
 
 Asks the server for a fast shutdown and waits until the `.pgdb` is unlocked. Succeeds, with a note, if no server is running.
@@ -618,7 +644,7 @@ Print minipg's version, or the usage summary.
 
 | Variable | Effect |
 |---|---|
-| `MINIPG_IDLE` | Seconds a background server waits without clients before stopping. Default 60. |
+| `MINIPG_IDLE` | Seconds a background server waits without clients before stopping. Default 60. Doesn't apply to `start`, whose server runs until it's stopped unless `--idle` says otherwise. |
 | `MINIPG_OFFLINE` | When set, never download Postgres roots. |
 | `MINIPG_REGISTRY` | Registry to download roots from: `host`, or `host/repository`. Default Docker Hub. |
 | `MINIPG_ENGINE` | `sud` runs Postgres on h9's native backend on x86_64 Linux. Faster than the emulator without KVM, but not a sandbox (see [Containers and CI](#9-containers-and-ci)). Default: the host's hypervisor, else h9's emulator. |
