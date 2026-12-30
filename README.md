@@ -86,13 +86,6 @@ psql, pg_dump, and the other tools run in their own short-lived h9 machine (abou
 
 ## Platforms
 
-| Platform | h9 backend | Needs | Tested |
-|---|---|---|---|
-| Linux x86_64 | KVM, or h9's emulator without it (`MINIPG_ENGINE=sud`: its faster native backend) | Linux 5.11 or later | Yes, native backend |
-| Linux arm64 | KVM | read/write `/dev/kvm` | Builds; not run |
-| macOS (Apple Silicon) | Hypervisor.framework | the hypervisor entitlement (the build signs ad hoc) | Not run |
-| Windows x86_64 | Windows Hypervisor Platform (WHP) | Windows 10 1803 or later, with the Windows Hypervisor Platform feature on | Yes, on WHP |
-
 Linux builds are static musl binaries, so one runs on glibc distros and Alpine alike. Windows on ARM isn't supported yet: h9 has no WHP backend for arm64, and minipg leaves out h9's emulator, which is GPL-licensed.
 
 On macOS, Gatekeeper blocks a binary that a browser downloaded until it's notarized, and kills it before it prints anything. If macOS refuses to run `minipg`, clear the quarantine attribute with `xattr -d com.apple.quarantine ./minipg`. Downloading with `curl -LO` doesn't set that attribute, so the binary runs as is.
