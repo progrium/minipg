@@ -15,10 +15,10 @@ pub const usage =
     \\Commands:
     \\  init <pgdb> [--port N]                 create a .pgdb
     \\  shell <pgdb|url> [-d DB] [sql]         psql (the bare form)
-    \\  serve <pgdb> [-p PORT] [--listen ADDR] [--log FILE] [--trust]
-    \\                                         run the server in the foreground
-    \\  start <pgdb> [-p PORT] [--listen ADDR] [--log FILE] [--trust]
-    \\                                         start a server in the background, running until stop
+    \\  serve <pgdb> [--detach] [-p PORT] [--listen ADDR] [--log FILE] [--trust]
+    \\                                         run the server in the foreground; --detach runs it
+    \\                                         in the background until stop and prints its URL
+    \\  start <pgdb> [flags]                   the same as serve --detach
     \\  stop <pgdb>                            stop its server
     \\  status <pgdb>                          whether a server is running, and its details
     \\  url <pgdb> [-d DB]                     a postgres:// URL for apps
@@ -186,6 +186,10 @@ test parse {
     try std.testing.expectEqualStrings("30", r.flag(&.{"idle"}).?);
     try std.testing.expectEqualStrings("app.pgdb", r.pgdb().?);
     try std.testing.expectEqualStrings("work_mem=64MB", r.rest[1]);
+
+    r = try parse(a, &.{ "serve", "--detach", "app.pgdb" });
+    try std.testing.expect(r.has(&.{"detach"}));
+    try std.testing.expectEqualStrings("app.pgdb", r.pgdb().?);
 
     r = try parse(a, &.{ "exec", "app.pgdb", "-d", "other", "--", "pg_dump", "-s" });
     try std.testing.expectEqualStrings("other", r.flag(&.{ "d", "db" }).?);

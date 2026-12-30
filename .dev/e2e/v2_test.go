@@ -336,6 +336,15 @@ func TestStart(t *testing.T) {
 	}
 	waitFor(t, "start --idle's server to stop", 30*time.Second, func() bool { return !e.status("app.pgdb").running })
 
+	// start is serve --detach.
+	if got, want := strings.TrimSpace(e.must("serve", "--detach", "app.pgdb")), e.url("app.pgdb"); got != want {
+		t.Errorf("serve --detach printed %q, want %q", got, want)
+	}
+	if !e.status("app.pgdb").running {
+		t.Error("no server after serve --detach")
+	}
+	e.must("stop", "app.pgdb")
+
 	if _, _, code := e.run("start"); code != 2 {
 		t.Errorf("start with no .pgdb: exit %d, want 2", code)
 	}

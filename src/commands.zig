@@ -116,6 +116,8 @@ pub fn init(ctx: Ctx, args: cli.Args) !u8 {
 }
 
 pub fn serve(ctx: Ctx, args: cli.Args) !u8 {
+    // `start` is `serve --detach`.
+    if (args.command == .start or args.has(&.{"detach"})) return detach(ctx, args);
     const path = args.pgdb() orelse return usageError(ctx, "serve needs a .pgdb path", .{});
     const p = openPgdb(ctx, path) orelse return 1;
     var opts: server.Options = .{ .foreground = !args.has(&.{"background"}) };
@@ -140,10 +142,11 @@ fn serverOptions(ctx: Ctx, args: cli.Args, opts: *server.Options) !?u8 {
     return null;
 }
 
-/// `start`: a background server that runs until `minipg stop` (or for
-/// `--idle` seconds without clients), and the URL to reach it.
-pub fn start(ctx: Ctx, args: cli.Args) !u8 {
-    const path = args.pgdb() orelse return usageError(ctx, "start needs a .pgdb path", .{});
+/// `serve --detach` (or `start`): a background server that runs until
+/// `minipg stop` (or for `--idle` seconds without clients), and the URL to
+/// reach it.
+fn detach(ctx: Ctx, args: cli.Args) !u8 {
+    const path = args.pgdb() orelse return usageError(ctx, "{s} needs a .pgdb path", .{if (args.command == .start) "start" else "serve --detach"});
     var opts: server.Options = .{ .foreground = false };
     if (try serverOptions(ctx, args, &opts)) |code| return code;
     const p = openOrCreate(ctx, args, path) orelse return 1;

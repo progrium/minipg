@@ -7,7 +7,7 @@ minipg app.pgdb                          # psql shell (creates app.pgdb if missi
 minipg app.pgdb "select 1"               # one statement
 minipg url app.pgdb                      # postgres://postgres:...@127.0.0.1:54321/app for your app
 minipg serve app.pgdb                    # an explicit foreground server
-minipg start app.pgdb                    # or in the background, until minipg stop app.pgdb
+minipg start app.pgdb                    # or in the background until stop: serve --detach
 minipg run app.pgdb -- npm start         # your app, with DATABASE_URL set
 minipg dump app.pgdb > dump.sql          # and minipg restore app.pgdb dump.sql
 ```
@@ -44,7 +44,7 @@ Every command takes the `.pgdb` first; a bare path is shorthand for `shell`. `-d
 | `minipg <pgdb> [sql]`, `shell <pgdb\|url> [sql]` | psql on the `.pgdb` (or any `postgres://` URL), or run the statements given |
 | `init <pgdb> [--port N] [--user U]` | Create a `.pgdb` and initialize its cluster (about 4s); refuses if the path exists |
 | `serve <pgdb> [-p PORT] [--listen ADDR] [--log FILE] [--trust] [-- postgres args]` | Run the server in the foreground; Ctrl-C stops it |
-| `start <pgdb> [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle SECONDS] [-- postgres args]` | Start a server in the background and print its URL once it's ready; it runs until `stop`, and a server already running is kept running |
+| `serve <pgdb> --detach`, `start <pgdb>` | The same server in the background: prints its URL once it's ready and runs until `stop`; a server already running is kept running |
 | `stop <pgdb>` | Stop its server cleanly |
 | `status <pgdb>` | Running or not, port, clients, uptime; exits 3 when stopped |
 | `url <pgdb>` | A `postgres://` URL with the password |
@@ -62,7 +62,7 @@ Every command takes the `.pgdb` first; a bare path is shorthand for `shell`. `-d
 | `fetch MAJOR` | Download a Postgres major's root (`postgres:MAJOR-alpine`) |
 | `prune` | Remove downloaded roots; they come back on demand |
 
-`shell`, `start`, `url`, `env`, `run`, `restore`, and the bare form create a missing `.pgdb` with defaults. `init` takes `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` as defaults, and passes `POSTGRES_INITDB_ARGS`, `POSTGRES_INITDB_WALDIR`, and `TZ` through to the image as Docker would.
+`shell`, `start` (`serve --detach`), `url`, `env`, `run`, `restore`, and the bare form create a missing `.pgdb` with defaults. `init` takes `POSTGRES_USER`, `POSTGRES_PASSWORD`, and `POSTGRES_DB` as defaults, and passes `POSTGRES_INITDB_ARGS`, `POSTGRES_INITDB_WALDIR`, and `TZ` through to the image as Docker would.
 
 ### Other Postgres majors
 
@@ -70,7 +70,7 @@ The binary embeds one major (18 by default). `init --pg 17` makes a `.pgdb` on a
 
 ### Servers
 
-Exactly one process runs Postgres for a `.pgdb`, enforced by the lock. Commands never host Postgres themselves: if no server is running, they start one in the background and use it. Back-to-back commands share it, and it stops after `MINIPG_IDLE` seconds (default 60) without client connections. `serve` runs one in the foreground with no idle timeout, and `start` runs one in the background with none.
+Exactly one process runs Postgres for a `.pgdb`, enforced by the lock. Commands never host Postgres themselves: if no server is running, they start one in the background and use it. Back-to-back commands share it, and it stops after `MINIPG_IDLE` seconds (default 60) without client connections. `serve` runs one in the foreground with no idle timeout, and `serve --detach` (or `start`) runs one in the background with none.
 
 Postgres listens on a host port directly, on `127.0.0.1` unless `--listen` says otherwise. The port stored at init is used when it's free; otherwise the server picks another, and `url` reports the one in use. Apps authenticate with SCRAM and the generated password, loopback included (initdb's default would trust it). `serve --trust` lets loopback clients in without one, and is refused with a non-loopback `--listen`.
 

@@ -69,7 +69,7 @@ fn run(ctx: Ctx, args: cli.Args) !u8 {
         .init => commands.init(ctx, args),
         .shell => commands.shell(ctx, args),
         .serve => commands.serve(ctx, args),
-        .start => commands.start(ctx, args),
+        .start => commands.serve(ctx, args),
         .stop => commands.stop(ctx, args),
         .status => commands.status(ctx, args),
         .url => commands.url(ctx, args),

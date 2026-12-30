@@ -133,7 +133,7 @@ Exactly one process runs Postgres for a given `.pgdb`. That process is the **ser
 
 Commands never host Postgres themselves. When a command needs Postgres, it looks for a running server. If there isn't one, it starts a **background server** and waits for it to be ready. Back-to-back commands share that server, and so do commands running at the same time. The server counts client connections, and after `MINIPG_IDLE` seconds (default 60) with none, it shuts down cleanly.
 
-`minipg serve` runs a server in the foreground instead, with its log on your terminal and no idle timeout. Use it when you want a server's lifetime under your control: in development, under a process supervisor, or in a container. `minipg start` starts the same kind of server in the background and returns, and it runs until `minipg stop`. See [Running a server explicitly](#6-running-a-server-explicitly).
+`minipg serve` runs a server in the foreground instead, with its log on your terminal and no idle timeout. Use it when you want a server's lifetime under your control: in development, under a process supervisor, or in a container. `serve --detach` (or its alias, `minipg start`) runs the same kind of server in the background instead and returns, and the server runs until `minipg stop`. See [Running a server explicitly](#6-running-a-server-explicitly).
 
 **Ports.** `init` picks a free port and stores it in `minipg.toml` as the preferred port. Each time a server starts, it uses that port if it's free, or else picks another free one and logs `port N is taken; using M instead`. So a URL you saved usually keeps working, and `minipg url` always reports the port actually in use.
 
@@ -293,7 +293,8 @@ minipg always starts Postgres with `listen_addresses`, `port`, and `jit=off` on 
 ## 6. Running a server explicitly
 
 ```sh
-minipg serve app.pgdb [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle SECONDS] [-- postgres args]
+minipg serve app.pgdb [--detach] [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle SECONDS] [-- postgres args]
+minipg start app.pgdb [flags]        # the same as serve --detach
 ```
 
 `serve` runs the server in the foreground and echoes its log to your terminal. It has no idle timeout unless you give it `--idle`. While it runs, every other command for that `.pgdb` uses it.
@@ -304,6 +305,7 @@ minipg serve app.pgdb [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle S
 | `--listen ADDR` | Listen on this address instead of `127.0.0.1`, such as `0.0.0.0` for every interface |
 | `--log FILE` | Write the full log to FILE instead of the default log file |
 | `--trust` | Let loopback clients connect without a password |
+| `--detach` | Run the server in the background and return once it's ready, printing its URL; see below. `minipg start` is the same |
 | `--idle SECONDS` | Stop after this many seconds without clients, as a background server does |
 | `-- ARGS` | Pass the remaining arguments to the `postgres` command, such as `-c name=value` |
 
@@ -313,7 +315,7 @@ minipg serve app.pgdb [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle S
 
 **Stopping.** Ctrl-C, SIGTERM, and `minipg stop` all ask Postgres for a fast shutdown (on Windows: Ctrl-C, Ctrl-Break, closing the console, logging off, and shutting down): open transactions are rolled back, clients are disconnected, and Postgres writes a checkpoint before exiting. A second Ctrl-C, or 30 seconds without an exit, tears the machine down at once; Postgres then recovers from its write-ahead log (WAL) on the next start, with no committed data lost.
 
-**In the background.** `start` takes the same flags as `serve`, starts the server in the background, and returns once Postgres is ready, printing its URL as `url` does (`-d DB` picks the database). The server has no idle timeout unless you give it `--idle`, so it runs until `minipg stop`. That suits scripts with separate setup and teardown steps:
+**In the background.** `serve --detach` starts the server in the background instead and returns once Postgres is ready, printing its URL as `url` does (`-d DB` picks the database). The server has no idle timeout unless you give it `--idle`, so it runs until `minipg stop`. `minipg start` is an alias for `serve --detach`, and takes the same flags. That suits scripts with separate setup and teardown steps:
 
 ```json
 {
@@ -324,7 +326,7 @@ minipg serve app.pgdb [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle S
 }
 ```
 
-`start` creates a missing `.pgdb`. If a server is already running, `start` leaves its settings alone, says so if you gave any, and turns its idle timeout off, so a background server another command started keeps running too. So `start` is safe to run twice. When one command runs for as long as the server should, `run --stop` is the better fit: it stops the server even when the command fails or is interrupted, where a teardown step might not run (npm, for one, skips `poststart` when `start` fails).
+Unlike `serve` in the foreground, `--detach` creates a missing `.pgdb`. If a server is already running, it leaves that server's settings alone, says so if you gave any, and turns its idle timeout off, so a background server another command started keeps running too. So `start` is safe to run twice. When one command runs for as long as the server should, `run --stop` is the better fit: it stops the server even when the command fails or is interrupted, where a teardown step might not run (npm, for one, skips `poststart` when `start` fails).
 
 **Under a supervisor.** `serve` is a normal foreground process, which suits systemd, launchd, a Procfile, or a container's entrypoint. A systemd unit can be as small as this:
 
@@ -470,7 +472,7 @@ CMD ["minipg", "run", "/data/app.pgdb", "--", "/app/server"]
 Tips for test suites:
 
 - Use one `.pgdb` per run, and delete it afterward. `init` takes about 4 seconds; creating a database inside an existing `.pgdb` with `minipg create` is faster for per-test isolation.
-- `MINIPG_IDLE` controls how long a background server lingers (not one from `start`, which runs until it's stopped). A short value (such as 5) frees memory sooner in jobs that run many short commands. A long one avoids restarts between steps.
+- `MINIPG_IDLE` controls how long a background server lingers (not one from `serve --detach` or `start`, which runs until it's stopped). A short value (such as 5) frees memory sooner in jobs that run many short commands. A long one avoids restarts between steps.
 - Connection setup is slower than native Postgres; see [Performance](#10-performance). A connection pool in your test harness helps more than anything else.
 
 ## 10. Performance
@@ -556,13 +558,13 @@ Opens psql on the `.pgdb`, or runs each SQL argument as a statement. With a `pos
 
 Creates a `.pgdb` and initializes its cluster, then prints `created <path> (Postgres <version>, database <name>)`. Refuses if the path exists. `--port` sets the preferred port (default: a free one), `--user` the superuser's name (default `POSTGRES_USER`, else `postgres`), and `--pg` the Postgres major (default: the embedded one). The password comes from `POSTGRES_PASSWORD` or is generated, and the default database from `POSTGRES_DB` or the `.pgdb` name. If initialization fails, the `.pgdb` is removed and the end of the log is printed.
 
-#### `serve <pgdb> [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle SECONDS] [-- postgres args]`
+#### `serve <pgdb> [--detach] [-d DB] [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle SECONDS] [-- postgres args]`
 
-Runs the server in the foreground. See [Running a server explicitly](#6-running-a-server-explicitly).
+Runs the server in the foreground. With `--detach`, starts it in the background instead, with no idle timeout unless `--idle` gives one, and prints its URL (for `-d DB`, if given) once it's ready; a server already running is kept running, with its settings unchanged, and a missing `.pgdb` is created. See [Running a server explicitly](#6-running-a-server-explicitly).
 
-#### `start <pgdb> [-d DB] [-p PORT] [--listen ADDR] [--log FILE] [--trust] [--idle SECONDS] [-- postgres args]`
+#### `start <pgdb> [flags]`
 
-Starts a server in the background, with no idle timeout unless `--idle` gives one, and prints its URL once it's ready. A server already running is kept running, with its settings unchanged. See [In the background](#6-running-a-server-explicitly). **Creates.**
+An alias for `serve --detach`. **Creates.**
 
 #### `stop <pgdb>`
 
@@ -644,7 +646,7 @@ Print minipg's version, or the usage summary.
 
 | Variable | Effect |
 |---|---|
-| `MINIPG_IDLE` | Seconds a background server waits without clients before stopping. Default 60. Doesn't apply to `start`, whose server runs until it's stopped unless `--idle` says otherwise. |
+| `MINIPG_IDLE` | Seconds a background server waits without clients before stopping. Default 60. Doesn't apply to `serve --detach` or `start`, whose server runs until it's stopped unless `--idle` says otherwise. |
 | `MINIPG_OFFLINE` | When set, never download Postgres roots. |
 | `MINIPG_REGISTRY` | Registry to download roots from: `host`, or `host/repository`. Default Docker Hub. |
 | `MINIPG_ENGINE` | `sud` runs Postgres on h9's native backend on x86_64 Linux. Faster than the emulator without KVM, but not a sandbox (see [Containers and CI](#9-containers-and-ci)). Default: the host's hypervisor, else h9's emulator. |
