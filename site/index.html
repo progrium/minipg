@@ -99,6 +99,7 @@ minipg app.pgdb                     # psql shell (creates app.pgdb if missing)
 minipg app.pgdb "select 1"          # one statement
 minipg url app.pgdb                 # postgres://postgres:...@127.0.0.1:54321/app
 minipg serve app.pgdb               # an explicit foreground server
+minipg start app.pgdb               # or in the background, until minipg stop
 minipg run app.pgdb -- npm start    # your app, with DATABASE_URL set
 minipg dump app.pgdb > dump.sql     # and minipg restore app.pgdb dump.sql
 </pre>

@@ -13,6 +13,8 @@
 //!   clients         the number of client connections
 //!   hold            keeps the server from idling out until the client
 //!                   closes the connection
+//!   keep            turns the idle timeout off, so the server runs until
+//!                   it's stopped (minipg start)
 //!
 //! A server refuses a request in another protocol version, naming both.
 

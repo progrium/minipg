@@ -60,6 +60,9 @@ const Server = struct {
     clients: std.atomic.Value(i32) = .init(-1),
     /// Control connections holding the server open (minipg run).
     holds: std.atomic.Value(i32) = .init(0),
+    /// Seconds without clients before stopping; 0 never stops. Starts as
+    /// `opts.idle_timeout`; `keep` sets it to 0 (minipg start).
+    idle: std.atomic.Value(i64) = .init(0),
     /// Set when the machine has exited.
     done: std.atomic.Value(bool) = .init(false),
     /// Set by the monitor once Postgres has accepted a login.
@@ -87,7 +90,7 @@ const Server = struct {
             .pg_version = s.root.meta.version,
             .backend = s.backend,
             .started = s.started,
-            .idle_timeout = s.opts.idle_timeout,
+            .idle_timeout = s.idle.load(.acquire),
             .version = s.ctx.version,
             .pgdb = arena.dupe(u8, s.pgdb.path) catch s.pgdb.path,
         };
@@ -169,6 +172,7 @@ pub fn serve(ctx: Ctx, p: Pgdb, opts: Options) !u8 {
         .sig = &sig,
         .started = std.Io.Clock.real.now(io).toSeconds(),
         .backend = @tagName(vm.backend()),
+        .idle = .init(opts.idle_timeout),
     };
     // The Linux build's Postgres puts its socket in the runtime directory,
     // where minipg and the tools it runs reach it.
@@ -559,12 +563,13 @@ fn monitor(s: *Server) void {
             }
         }
         const now = std.Io.Clock.awake.now(io).toSeconds();
-        if (s.opts.idle_timeout > 0 and s.state.load(.acquire) == .ready) {
+        const idle = s.idle.load(.acquire);
+        if (idle > 0 and s.state.load(.acquire) == .ready) {
             if (s.clients.load(.acquire) == 0 and s.holds.load(.acquire) == 0) {
                 const since = idle_since orelse now;
                 idle_since = since;
-                if (now - since >= s.opts.idle_timeout) {
-                    s.log.note("no clients for {d}s; stopping", .{s.opts.idle_timeout});
+                if (now - since >= idle) {
+                    s.log.note("no clients for {d}s; stopping", .{idle});
                     s.state.store(.stopping, .release);
                     s.sig.request();
                     return;
@@ -671,6 +676,11 @@ fn handleRequest(s: *Server, arena: std.mem.Allocator, line: []const u8, in: *st
         try out.flush();
         // Until the client hangs up.
         while (true) _ = in.takeByte() catch break;
+    } else if (std.mem.eql(u8, cmd, "keep")) {
+        // minipg start on a server that's already running: keep it until
+        // it's stopped, as if it had been started without an idle timeout.
+        if (s.idle.swap(0, .acq_rel) > 0) s.log.note("idle timeout off; running until stopped", .{});
+        try out.writeAll("ok\n");
     } else if (std.mem.eql(u8, cmd, "clients")) {
         try out.print("ok\n{d}\n", .{s.clients.load(.acquire)});
     } else if (std.mem.eql(u8, cmd, "logs")) {

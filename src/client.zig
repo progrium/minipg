@@ -68,6 +68,9 @@ pub fn status(ctx: Ctx, r: Running) !control.Status {
 
 pub const EnsureOptions = struct {
     idle_timeout: i64 = default_idle,
+    /// More `serve` arguments for a server this starts, such as `-p` and
+    /// `--listen` (minipg start). A running server is used as it is.
+    serve_args: []const []const u8 = &.{},
 };
 
 /// The running server, or a new background one, once it's ready, held
@@ -142,6 +145,16 @@ fn waitUnlocked(ctx: Ctx, p: Pgdb) !void {
 fn spawn(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !std.process.Child {
     const self = try std.process.executablePathAlloc(ctx.io, ctx.arena);
     const idle = try std.fmt.allocPrint(ctx.arena, "--idle={d}", .{opts.idle_timeout});
+    var argv: std.ArrayList([]const u8) = .empty;
+    try argv.appendSlice(ctx.arena, &.{ self, "serve", "--background", idle });
+    try argv.appendSlice(ctx.arena, opts.serve_args);
+    // The .pgdb before any `--` among serve_args, whose rest goes to postgres.
+    var dd = argv.items.len;
+    for (argv.items, 0..) |a, i| if (std.mem.eql(u8, a, "--")) {
+        dd = i;
+        break;
+    };
+    try argv.insert(ctx.arena, dd, p.path);
     // Its stderr goes to a file beside its log, not nowhere: a panic
     // writes its message and stack trace there and nowhere else (on
     // Windows it then exits 3), and `serverFailed` prints it.
@@ -150,7 +163,7 @@ fn spawn(ctx: Ctx, p: Pgdb, opts: EnsureOptions) !std.process.Child {
     const std_handles = sys.StdNoInherit.begin();
     defer std_handles.restore();
     return std.process.spawn(ctx.io, .{
-        .argv = &.{ self, "serve", "--background", idle, p.path },
+        .argv = argv.items,
         .stdin = .ignore,
         .stdout = .ignore,
         .stderr = if (stderr) |f| .{ .file = f } else .ignore,
@@ -265,6 +278,16 @@ fn waitFailed(ctx: Ctx, child: std.process.Child, p: Pgdb) !void {
     printLogTail(ctx, p, 20);
     printStderr(ctx, p);
     return error.ServerFailed;
+}
+
+/// Asks a running server to turn its idle timeout off, so it runs until
+/// it's stopped.
+pub fn keep(ctx: Ctx, r: Running) !void {
+    const reply = try control.request(ctx.arena, ctx.io, r.info.control, "keep");
+    if (!reply.ok) {
+        ctx.warn("server: {s}", .{reply.body});
+        return error.Refused;
+    }
 }
 
 /// Asks the server to stop and waits until its lock is free.

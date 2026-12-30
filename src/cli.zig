@@ -15,8 +15,10 @@ pub const usage =
     \\Commands:
     \\  init <pgdb> [--port N]                 create a .pgdb
     \\  shell <pgdb|url> [-d DB] [sql]         psql (the bare form)
-    \\  serve <pgdb> [-p PORT] [--listen ADDR] [--log FILE] [--trust]
-    \\                                         run the server in the foreground
+    \\  serve <pgdb> [--detach] [-p PORT] [--listen ADDR] [--log FILE] [--trust]
+    \\                                         run the server in the foreground; --detach runs it
+    \\                                         in the background until stop and prints its URL
+    \\  start <pgdb> [flags]                   the same as serve --detach
     \\  stop <pgdb>                            stop its server
     \\  status <pgdb>                          whether a server is running, and its details
     \\  url <pgdb> [-d DB]                     a postgres:// URL for apps
@@ -52,6 +54,7 @@ pub const Command = enum {
     init,
     shell,
     serve,
+    start,
     stop,
     status,
     url,
@@ -79,7 +82,7 @@ fn takesValue(cmd: Command, name: []const u8) bool {
     for (common) |n| if (std.mem.eql(u8, n, name)) return true;
     const per: []const []const u8 = switch (cmd) {
         .init => &.{ "port", "pg", "user" },
-        .serve => &.{ "p", "port", "listen", "log", "idle" },
+        .serve, .start => &.{ "p", "port", "listen", "log", "idle" },
         else => &.{},
     };
     for (per) |n| if (std.mem.eql(u8, n, name)) return true;
@@ -175,6 +178,17 @@ test parse {
     try std.testing.expectEqualStrings("6000", r.flag(&.{ "p", "port" }).?);
     try std.testing.expectEqualStrings("0.0.0.0", r.flag(&.{"listen"}).?);
     try std.testing.expect(r.has(&.{"trust"}));
+    try std.testing.expectEqualStrings("app.pgdb", r.pgdb().?);
+
+    r = try parse(a, &.{ "start", "app.pgdb", "-p", "6000", "--idle", "30", "--", "-c", "work_mem=64MB" });
+    try std.testing.expectEqual(Command.start, r.command);
+    try std.testing.expectEqualStrings("6000", r.flag(&.{ "p", "port" }).?);
+    try std.testing.expectEqualStrings("30", r.flag(&.{"idle"}).?);
+    try std.testing.expectEqualStrings("app.pgdb", r.pgdb().?);
+    try std.testing.expectEqualStrings("work_mem=64MB", r.rest[1]);
+
+    r = try parse(a, &.{ "serve", "--detach", "app.pgdb" });
+    try std.testing.expect(r.has(&.{"detach"}));
     try std.testing.expectEqualStrings("app.pgdb", r.pgdb().?);
 
     r = try parse(a, &.{ "exec", "app.pgdb", "-d", "other", "--", "pg_dump", "-s" });
