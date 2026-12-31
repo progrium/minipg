@@ -3,8 +3,10 @@
 package e2e
 
 import (
+	"bytes"
 	"os"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -28,18 +30,35 @@ func TestRunStop(t *testing.T) {
 	// SIGTERM to the whole process group, run included.
 	c := e.cmd("", nil, "run", "--stop", "app.pgdb", "--", "sh", "-c", `trap "exit 0" TERM; touch up; while :; do sleep 0.1; done`)
 	c.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	// minipg's stderr, to say why if the command never starts.
+	var errs syncBuffer
+	c.Stderr = &errs
 	if err := c.Start(); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, "the command to start", 60*time.Second, func() bool {
-		_, err := os.Stat(e.path("up"))
-		return err == nil
-	})
-	if err := syscall.Kill(-c.Process.Pid, syscall.SIGTERM); err != nil {
 		t.Fatal(err)
 	}
 	done := make(chan error, 1)
 	go func() { done <- c.Wait() }()
+	deadline := time.Now().Add(60 * time.Second)
+	for {
+		if _, err := os.Stat(e.path("up")); err == nil {
+			break
+		}
+		select {
+		case err := <-done:
+			t.Fatalf("run --stop exited before the command started: %v\n%s", err, errs.String())
+		default:
+		}
+		if time.Now().After(deadline) {
+			syscall.Kill(-c.Process.Pid, syscall.SIGKILL)
+			st, _, _ := e.run("status", "app.pgdb")
+			logs, _, _ := e.run("logs", "app.pgdb")
+			t.Fatalf("timed out after 60s waiting for the command to start\nminipg's stderr:\n%s\nstatus:\n%s\nserver log:\n%s", errs.String(), st, logs)
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if err := syscall.Kill(-c.Process.Pid, syscall.SIGTERM); err != nil {
+		t.Fatal(err)
+	}
 	select {
 	case err := <-done:
 		if err != nil {
@@ -64,4 +83,23 @@ func TestRunStop(t *testing.T) {
 	if !e.status("app.pgdb").running {
 		t.Errorf("run --stop stopped a server it didn't start")
 	}
+}
+
+// syncBuffer is a bytes.Buffer that a command's output can be written to
+// while the test reads it.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.b.String()
 }
