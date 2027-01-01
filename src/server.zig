@@ -61,8 +61,9 @@ const Server = struct {
     /// Control connections holding the server open (minipg run).
     holds: std.atomic.Value(i32) = .init(0),
     /// Seconds without clients before stopping; 0 never stops. Starts as
-    /// `opts.idle_timeout`; `keep` sets it to 0 (minipg start).
-    idle: std.atomic.Value(i64) = .init(0),
+    /// `opts.idle_timeout`; `keep` sets it to 0 (minipg start). 32 bits,
+    /// since 32-bit targets (the web demo's x86) have no 64-bit atomics.
+    idle: std.atomic.Value(i32) = .init(0),
     /// Set when the machine has exited.
     done: std.atomic.Value(bool) = .init(false),
     /// Set by the monitor once Postgres has accepted a login.
@@ -172,7 +173,7 @@ pub fn serve(ctx: Ctx, p: Pgdb, opts: Options) !u8 {
         .sig = &sig,
         .started = std.Io.Clock.real.now(io).toSeconds(),
         .backend = @tagName(vm.backend()),
-        .idle = .init(opts.idle_timeout),
+        .idle = .init(std.math.lossyCast(i32, opts.idle_timeout)),
     };
     // The Linux build's Postgres puts its socket in the runtime directory,
     // where minipg and the tools it runs reach it.
